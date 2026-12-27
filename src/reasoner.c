@@ -1,11 +1,14 @@
 #include "reasoner.h"
 #include "evolve.h"
 #include "numbers.h"
+#include <stdlib.h>
 /* Backward chaining. Each edge reduces a goal to one necessary proof obligation. */
-static bool reduce_goal(Atom g,const Card *c,Atom *out) {
+static bool reduce_goal(Atom g,const Card *c,bool joint,Atom *out) {
     Atom a=c->claim;
     if(c->source==CONDITION) {
         if(same_atom(g,a)) { *out=c->premise; return true; }
+        /* not(A and B) does not say which one is false: no contraposition. */
+        if(joint) return false;
         Atom p=c->premise;
         p.neg=!p.neg;
         if(!same_atom(g,p)) return false;
@@ -113,25 +116,71 @@ static Path relation_path(const Memory *m,const Facts *f,const Atom *goal,
 
 typedef struct { Atom goal; Path suffix; } Node;
 #define NODES (4*LIMIT+1)
-Path reason(const Memory *m,const Facts *f,Card q,Profile p,bool *limited) {
-    Node nodes[NODES];
+/* One search for each sign. Exclude only rules already on this branch,
+   so a cycle cannot prove itself but independent alternatives remain usable. */
+typedef struct {
     Id order[LIMIT];
+    bool active[LIMIT+1], exhausted;
+    unsigned calls;
+} Search;
+static Path reason_at(const Memory *,const Facts *,Card,Search *,bool *,unsigned);
+
+static void append_rule(Path *path,Id id) {
+    path->ids[path->n]=id;
+    path->n++;
+    path->span[path->n-1]=path->n;
+}
+static void finish_path(Path *best,Path path,const Path *suffix) {
+    for(unsigned k=suffix->n;k>0;k--)append_rule(&path,suffix->ids[k-1]);
+    evolve_keep(best,path);
+}
+
+/* Apply the same proof and counterproof checks to every conjunct, including
+   the inline one. The rule itself is never evidence for any of its premises. */
+static Path joint_proof(const Memory *m,const Facts *f,Card q,Id id,
+                        Search *search,bool *limited,unsigned level) {
+    const Card *rule=memory_get(m,id);
+    Path all={0};
+    q.premise=(Atom){0};
+    q.claim=rule->premise;
+    Id ref=rule->ref;
+    for(;;) {
+        Path yes=reason_at(m,f,q,search,limited,level+1);
+        if(!yes.n || yes.too_long)return (Path){0};
+        q.claim.neg=!q.claim.neg;
+        Path no=reason_at(m,f,q,search,limited,level+1);
+        if(no.n || no.too_long || search->exhausted)return (Path){0};
+        if(all.n+yes.n>=DEPTH) { *limited=true; return (Path){.too_long=true}; }
+        for(unsigned i=0;i<yes.n;i++) {
+            all.ids[all.n]=yes.ids[i];
+            all.span[all.n++]=yes.span[i];
+        }
+        if(!ref)break;
+        const Card *part=memory_get(m,ref);
+        if(!part || part->source!=AND_PART || part->missing)return (Path){0};
+        q.claim=part->claim;
+        ref=part->ref;
+    }
+    append_rule(&all,id);
+    return all;
+}
+
+static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
+                      bool *limited,unsigned level) {
     int time=q.time<0?f->latest:q.time;
     Path best={0};
-    if(q.missing || q.source!=FACT || f->revision!=m->revision) return best;
-    for(unsigned i=0;i<f->nrules;i++) {
-        Id id=f->rules[i];
-        unsigned j=i,score=evolve_priority(p,memory_get(m,id));
-        while(j && evolve_priority(p,memory_get(m,order[j-1]))>score) {
-            order[j]=order[j-1]; j--;
-        }
-        order[j]=id;
+    if(level>=DEPTH || ++search->calls>4*NODES) {
+        search->exhausted=true;
+        return best;
     }
+    /* Keep nested worklists off the C stack. Only populated nodes are read. */
+    Node *nodes=malloc(NODES*sizeof *nodes);
+    if(!nodes) { search->exhausted=true; return best; }
     nodes[0]=(Node){.goal=q.claim};
     /* Revisit a goal only if a shorter derivation reaches it. */
     unsigned pending[NODES]={0}, count=1,total=1;
     bool queued[NODES]={true};
-    while(count) {
+    while(count && !search->exhausted) {
         unsigned i=pending[--count];
         queued[i]=false;
         Node cur=nodes[i];
@@ -154,23 +203,58 @@ Path reason(const Memory *m,const Facts *f,Card q,Profile p,bool *limited) {
             *limited=true;
             if(!best.n) best.too_long=true;
         } else if(path.n) {
-            for(unsigned k=cur.suffix.n;k>0;k--) path.ids[path.n++]=cur.suffix.ids[k-1];
-            evolve_keep(&best,path);
+            path.span[path.n-1]=path.n;
+            finish_path(&best,path,&cur.suffix);
         }
         if(best.n && cur.suffix.n+2>=best.n) continue;
-        for(unsigned j=0;j<f->nrules;j++) {
+        for(unsigned j=0;j<f->nrules && !search->exhausted;j++) {
+            Id id=search->order[j];
+            const Card *rule=memory_get(m,id);
+            bool joint=rule->source==CONDITION && rule->ref;
             Atom next;
-            if(!reduce_goal(cur.goal,memory_get(m,order[j]),&next)) continue;
+            if(!reduce_goal(cur.goal,rule,joint,&next))continue;
+            if(joint) {
+                if(search->active[id])continue;
+                search->active[id]=true;
+                Path tree=joint_proof(m,f,q,id,search,limited,level);
+                search->active[id]=false;
+                if(tree.too_long || tree.n>budget) {
+                    *limited=true;
+                    if(!best.n)best.too_long=true;
+                } else if(tree.n)finish_path(&best,tree,&cur.suffix);
+                continue;
+            }
+            unsigned len=cur.suffix.n+1;
             unsigned k=0;
             while(k<total && !same_atom(nodes[k].goal,next)) k++;
-            if(k<total && nodes[k].suffix.n<=cur.suffix.n+1) continue;
-            if(cur.suffix.n+1>=DEPTH || k==NODES) { *limited=true; continue; }
+            if(k<total && nodes[k].suffix.n<=len) continue;
+            if(len>=DEPTH || k==NODES) { *limited=true; continue; }
             Node child={.goal=next,.suffix=cur.suffix};
-            child.suffix.ids[child.suffix.n++]=order[j];
+            child.suffix.ids[child.suffix.n++]=id;
             nodes[k]=child;
             if(k==total) total++;
             if(!queued[k]) { pending[count++]=k; queued[k]=true; }
         }
     }
+    free(nodes);
     return best;
+}
+
+Path reason(const Memory *m,const Facts *f,Card q,Profile p,bool *limited) {
+    if(q.missing || q.source!=FACT || f->revision!=m->revision)return (Path){0};
+    Search search={0};
+    for(unsigned i=0;i<f->nrules;i++) {
+        Id id=f->rules[i];
+        unsigned j=i,score=evolve_priority(p,memory_get(m,id));
+        while(j && evolve_priority(p,memory_get(m,search.order[j-1]))>score) {
+            search.order[j]=search.order[j-1]; j--;
+        }
+        search.order[j]=id;
+    }
+    Path result=reason_at(m,f,q,&search,limited,0);
+    if(search.exhausted) {
+        *limited=true;
+        return (Path){.too_long=true};
+    }
+    return result;
 }

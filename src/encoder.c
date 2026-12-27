@@ -113,7 +113,7 @@ static bool atom(const Properties *props,Token *w,int n,Atom *a) {
     copy(a->value,state(v[!reverse],&a->neg));
     return true;
 }
-static bool parse(const Properties *props,Memory *m,Token *w,int n,Card *c) {
+static bool parse(const Properties *props,Memory *m,Token *w,int n,Card *c,Atom *parts,unsigned *count) {
     *c=(Card){.time=-1};
     if(n>=2 && EQ(w[0],"в")) {
         int h=0,min=0; char tail;
@@ -137,8 +137,17 @@ static bool parse(const Properties *props,Memory *m,Token *w,int n,Card *c) {
     }
     if(n>=3 && EQ(*w,"если")) {
         for(int j=2;j<n;j++) if(EQ(w[j],"то")) {
+            if(!m || c->time>=0 || !atom(props,w+j+1,n-j-1,&c->claim))return false;
+            *count=0;
+            int start=1;
+            for(int i=1;i<=j;i++)if(i==j || EQ(w[i],"и")) {
+                if(*count==CONDITIONS || !atom(props,w+start,i-start,&parts[*count]))return false;
+                (*count)++;
+                start=i+1;
+            }
             c->source=CONDITION;
-            return c->time<0 && atom(props,w+1,j-1,&c->premise) && atom(props,w+j+1,n-j-1,&c->claim);
+            c->premise=parts[0];
+            return true;
         }
         return false;
     }
@@ -221,15 +230,19 @@ bool encode_context_with_properties(Memory *m,const char *text,const Properties 
         if(!tokenize(buf,w,&n)) return false;
         if(n) {
             Card c;
+            Atom parts[CONDITIONS];
+            unsigned count=0;
             if(quoted || compound || text[len]=='?' || strchr(buf,'?') ||
-               !parse(props,m,w,n,&c)) {
+               !parse(props,m,w,n,&c,parts,&count)) {
                 c=(Card){.time=-1,.missing=MISSING_VALUE|MISSING_SUBJECT};
                 if(n==1) {
                     copy(c.claim.subject,*w);
                     c.missing=MISSING_VALUE;
                 }
             }
-            if(!memory_add(m,c)) return false;
+            if(c.source==CONDITION) {
+                if(!memory_add_rule(m,parts,count,c.claim))return false;
+            } else if(!memory_add(m,c))return false;
         }
         text+=len;
         if(*text) text++;
@@ -243,6 +256,6 @@ bool encode_question_with_properties(const char *text,Card *q,const Properties *
     Token w[48]; int n;
     const char *mark=strchr(text,'?');
     if(mark && mark[1+strspn(mark+1," \t\r\n")]) return false;
-    return tokenize(text,w,&n) && parse(props,NULL,w,n,q) && q->source==FACT &&
+    return tokenize(text,w,&n) && parse(props,NULL,w,n,q,NULL,NULL) && q->source==FACT &&
            q->claim.kind!=SUBSET && q->claim.kind!=EXCLUDES;
 }

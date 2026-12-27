@@ -1,3 +1,4 @@
+#include "dialog.h"
 #include "engine.h"
 #include "evolve.h"
 #include "json.h"
@@ -82,9 +83,10 @@ int main(int argc,char **argv) {
     static Engine engine;
     bool train=argc>1 && !strcmp(argv[1],"train");
     bool ask=argc>1 && !strcmp(argv[1],"ask");
-    if(!((ask && argc>=4) || ((train || (argc>1 && !strcmp(argv[1],"test"))) &&
+    bool dialog=(argc==2 || (argc==3 && !strcmp(argv[2],"--trace"))) && !strcmp(argv[1],"dialog");
+    if(!dialog && !((ask && argc>=4) || ((train || (argc>1 && !strcmp(argv[1],"test"))) &&
                                (argc==2 || argc==3)))) {
-        fputs("nerve ask CONTEXT QUESTION [QUESTION ...]\nnerve train|test [FILE.jsonl]\n",stderr);
+        fputs("nerve dialog [--trace]\nnerve ask CONTEXT QUESTION [QUESTION ...]\nnerve train|test [FILE.jsonl]\n",stderr);
         return 2;
     }
     if(!load_properties(&engine.properties)) {
@@ -95,11 +97,21 @@ int main(int argc,char **argv) {
         fputs("Ошибка чтения " MODEL "\n",stderr);
         return 2;
     }
+    if(dialog) return dialog_run(&engine,stdin,stdout,argc==3);
     if(!ask) return batch(&engine,argc==3?argv[2]:"train.jsonl",train);
     if(!encode_context_with_properties(&engine.mem,argv[2],&engine.properties)) {
         fputs("Слишком большой контекст\n",stderr);
         return 2;
     }
-    for(int i=3;i<argc;i++) explain(stdout,&engine.mem,engine_ask(&engine,argv[i]));
+    for(int i=3;i<argc;i++) {
+        Card q;
+        if(!encode_question_with_properties(argv[i],&q,&engine.properties)) {
+            explain(stdout,&engine.mem,(Result){.limited=true});
+            continue;
+        }
+        Result r=engine_ask_card(&engine,q);
+        explain(stdout,&engine.mem,r);
+        if(!r.proof.n)explain_rules(stdout,&engine,q,r,true);
+    }
     return 0;
 }

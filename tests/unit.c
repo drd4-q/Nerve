@@ -119,6 +119,52 @@ static void test_reasoner(void) {
     check("Б — А?",0);
 }
 
+static void test_conjunction(void) {
+    context("Если трава сухая и воздух тёплый и ветер стих, то прогулка возможна.");
+    const Card *rule=memory_get(&e.mem,3);
+    assert(rule && rule->source==CONDITION && rule->ref==2);
+    const Card *part=memory_get(&e.mem,rule->ref);
+    assert(part && part->source==AND_PART && part->ref==1);
+    assert(memory_get(&e.mem,1)->source==AND_PART && !memory_get(&e.mem,1)->ref);
+    assert(!facts_first(&e.index,&part->claim));
+    check("Воздух тёплый?",0);
+    check("Прогулка возможна?",0);
+    assert(encode_context(&e.mem,"Трава сухая. Воздух тёплый. Ветер стих."));
+    Result yes=engine_ask(&e,"Прогулка возможна?");
+    assert(yes.answer==1 && yes.proof.n==4 && yes.proof.span[3]==4);
+    assert(yes.proof.ids[0]==4 && yes.proof.ids[1]==5 && yes.proof.ids[2]==6 &&
+           yes.proof.ids[3]==3);
+    assert(!memory_replace(&e.mem,1,(Card){0}));
+    assert(!memory_add(&e.mem,(Card){.source=CONDITION,.ref=4}));
+    assert(!memory_add(&e.mem,(Card){.source=AND_PART,.ref=5}));
+    assert(encode_context(&e.mem,"Трава не сухая."));
+    assert(!engine_ask(&e,"Прогулка возможна?").answer);
+
+    /* No contraposition from a joint rule. No proof from a rumour or a
+       statement at a different time. A negative conclusion requires support. */
+    context("Если кедр высок и берег крут, то склон опасен. Склон не опасен.");
+    check("Кедр высок?",0);
+    check("Берег крут?",0);
+    context("Если луч яркий и экран белый, то зал освещён. "
+            "По слухам, экран белый. В 6 луч яркий. В 7 экран белый.");
+    check("В 6 зал освещён?",0);
+    check("В 7 зал освещён?",0);
+    context("Если рейс отменён и груз не отправлен, то заказ не выполнен. "
+            "Рейс отменён. Груз не отправлен.");
+    assert(engine_ask(&e,"Заказ выполнен?").answer==-1);
+    context("Если мост готов и путь открыт, то поезд прибыл. "
+            "Если дождь стих и ветер слаб, то поезд прибыл. Дождь стих. Ветер слаб.");
+    assert(engine_ask(&e,"Поезд прибыл?").answer==1);
+    context("Если лес тих и и ветер слаб, то путь открыт.");
+    assert(e.mem.count==1 && e.mem.cards[0].missing);
+    memory_clear(&e.mem);
+    for(Id i=1;i<LIMIT;i++)assert(memory_add(&e.mem,(Card){0}));
+    Atom pair[2]={0};
+    uint64_t rev=e.mem.revision;
+    assert(!memory_add_rule(&e.mem,pair,2,(Atom){0}));
+    assert(e.mem.count==LIMIT-1 && e.mem.revision==rev);
+}
+
 static void test_relations(void) {
     e.properties=(Properties){.nrelations=3,.relations={
         {"глубже",TRANSITIVE|ASYMMETRIC},
@@ -281,6 +327,7 @@ int main(void) {
     test_facts();
     test_persistence();
     test_reasoner();
+    test_conjunction();
     test_relations();
     test_numbers();
     test_cache_critic();

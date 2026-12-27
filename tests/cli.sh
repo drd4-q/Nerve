@@ -82,3 +82,20 @@ for config in 'number вес кг' 'number вес кг ?' 'number вес кг = 
     "$app" ask 'Груз вес 3.' 'Груз вес 3?' 2>err || code=$?
     test "$code" = 2
 done
+
+# The same rule syntax is available via the small text parser.
+cp "$root/nerve.properties" nerve.properties
+rule='Если склад открыт и товар принят, то выдача разрешена.'
+"$app" ask "$rule Склад открыт." 'Выдача разрешена?' >out
+grep -qx неизвестно out
+grep -qx '  Не доказано: p товар принят' out
+"$app" ask "$rule Товар не принят. Склад открыт." 'Выдача разрешена?' >out
+grep -qx неизвестно out
+grep -qx '  Опровергнуто: p товар принят' out
+"$app" ask "$rule Склад открыт. Товар принят." 'Выдача разрешена?' >out
+diff -u - out <<'END'
+да
+#2 склад открыт и товар принят ⇒ выдача разрешена
+  #3 склад открыт
+  #4 товар принят
+END

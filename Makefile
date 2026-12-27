@@ -12,5 +12,6 @@ test: nerve tests/unit
 	./tests/unit
 	sh tests/cli.sh
 	sh tests/attributes.sh
+	sh tests/dialog.sh
 clean:
 	$(RM) nerve tests/unit

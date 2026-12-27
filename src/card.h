@@ -7,7 +7,9 @@
 #define LIMIT 256
 typedef uint32_t Id;
 typedef enum { PROPERTY, MEMBER, HAS, RELATION, SAID, SUBSET, EXCLUDES, IF } Kind;
-typedef enum { FACT, RUMOR, REPORT, CONDITION } Source;
+/* AND_PART is an extra premise of a rule, never a fact by itself.
+   A CONDITION card links to the first one by ref, each links to the next. */
+typedef enum { FACT, RUMOR, REPORT, CONDITION, AND_PART } Source;
 enum { MISSING_SUBJECT=1, MISSING_VALUE=2, UNKNOWN_TIME=4 };
 typedef struct {
     Kind kind;

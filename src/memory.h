@@ -2,7 +2,10 @@
 #define MEMORY_H
 #include "card.h"
 typedef struct { Card cards[LIMIT]; Id count; uint64_t revision; } Memory;
+#define CONDITIONS 6
+Id memory_add_rule(Memory *m,const Atom *parts,unsigned count,Atom claim);
 void memory_clear(Memory *m);
 Id memory_add(Memory *m, Card c);
+bool memory_replace(Memory *m, Id id, Card c);
 const Card *memory_get(const Memory *m, Id id);
 #endif

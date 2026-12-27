@@ -20,6 +20,7 @@ void facts_build_with_properties(Facts *f,const Memory *m,const Properties *prop
     for(Id i=1;i<=m->count;i++) {
         const Card *c=memory_get(m,i);
         if(c->missing) { f->incomplete=true; continue; }
+        if(c->source==AND_PART) continue;
         if(c->source==RUMOR || c->source==REPORT) {
             unsigned b=bucket(&c->claim);
             f->next[i]=f->ignored[b];
