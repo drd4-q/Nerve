@@ -1,0 +1,1093 @@
+"""Confirmation UI for ./nerve dialog. The C process owns all facts and proofs."""
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dialog_conditions import bind_rule, compile_rule
+from morph_actions import PredicateKeys, comparative, person_name
+from dialog_guard import CardGuard, IncompleteCard, PRONOUN
+
+DATA = Path(os.environ.get("NERVE_DATA", Path.home() / "ds")).resolve()
+FEEDBACK = Path(os.environ.get("NERVE_FEEDBACK", DATA / "dialog-corrections.jsonl")).resolve()
+MAX_CARDS = 12
+MODEL_SLOTS = 3
+KINDS = ("PROPERTY", "MEMBER", "HAS", "RELATION", "SAID", "SUBSET", "EXCLUDES")
+SOURCES = ("FACT", "RUMOR", "REPORT", "CONDITION")
+CODES = dict(zip(KINDS, "pmhrsbx"))
+REPLACE = re.compile(r"нет,\s+не\s+([^,\s]+),?\s+а\s+(\S+?)\.?$", re.I)
+HELP = ("Введите фразу или вопрос. Проверьте карточку и ответьте «да» или «нет».\n"
+        "Для исправления введите карточку целиком (+ p Дима ушёл или ? h Маша ключ),\n"
+        "либо ! старое новое. После отказа доступно /edit + p Дима ушёл.\n"
+        "До 12 карточек через точку с запятой. Для группы выберите «каждый» или «вместе». /cancel, /reset, /quit.")
+
+
+class TooManyCards(ValueError):
+    pass
+
+
+# Lexical classes for complements whose case alone is insufficient.
+PLACE_CASES = {"в":("loct","loc2","accs"), "на":("loct","loc2","accs"),
+               "под":("ablt","accs"), "над":("ablt",), "перед":("ablt",),
+               "за":("ablt",), "около":("gent",), "возле":("gent",)}
+TIME_UNITS = set(("секунда минута час день неделя месяц год утро вечер ночь полдень полночь "
+                  "понедельник вторник среда четверг пятница суббота воскресенье "
+                  "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь").split())
+DIRECTIONS = {"домой","сюда","туда","назад","вперёд","вперед","вниз","вверх","обратно"}
+
+
+class SeparateGroups(ValueError):
+    pass
+
+
+@dataclass
+class Reading:
+    lines: list
+    joint: list = field(default_factory=list)
+    actors: list = field(default_factory=list)
+    owner: list = field(default_factory=list)
+
+
+class Encoder:
+    def __init__(self):
+        # The existing local encoder modules use relative paths and change cwd.
+        # Keep the CLI and feedback paths independent of that convention.
+        pointer = DATA / "pointer"
+        sys.path.insert(0, str(pointer))
+        here = Path.cwd()
+        try:
+            os.chdir(pointer)
+            from tiny import Tiny, torch, M
+            from safeguards import extract, morph
+            from morph7000 import decode
+            torch.set_num_threads(2)
+            ck = torch.load("tiny7000/model.pt", map_location="cpu", weights_only=True)
+            net = Tiny(len(ck["ops"]), False)
+            net.load_state_dict(ck["model"])
+            self.pair = net.eval(), ck["ops"]
+            self.morph, self.extract, self.decode = morph(), extract, decode
+            self.tokens = M.toks
+            from tiny import tokenizer
+            tokenizer()
+        finally:
+            os.chdir(here)
+
+    def noun(self, word):
+        if not word.isalpha() or PRONOUN.fullmatch(word):
+            return word
+        parses = [p for p in self.morph.parse(word) if p.is_known and p.tag.POS == "NOUN"]
+        if word.istitle() and (name := person_name(parses)):
+            word = name.normal_form.capitalize()
+            parses = [p for p in self.morph.parse(word) if p.is_known and p.tag.POS=="NOUN"]
+        names = [p for p in parses if "Name" in p.tag and p.normal_form == word.lower()]
+        if names:
+            word = word.capitalize()
+            parses = names
+        if not parses:
+            return word
+        tag = parses[0].tag
+        if "ms-f" in tag or (names and len({p.tag.gender for p in names}) != 1):
+            return word
+        label = "мн" if tag.number == "plur" else {
+            "masc": "м", "femn": "ж", "neut": "ср"}.get(tag.gender)
+        return word + ":" + label if label else word
+
+    def atom(self, a, mention="", tags=True):
+        kind = a["kind"]
+        key = CODES.get(kind, "<?>")
+        subject = a["subject"] or mention or "_"
+        value = a["value"]
+        if key == "r" and value and (not a["action"] or a["action"] == value):
+            # With a lone predicate the manual representation is unary.
+            key = "p"
+        if tags and key not in ("b", "x"):
+            subject = self.noun(subject)
+            if key in ("h", "r"):
+                value = self.noun(value)
+        fields = [("!" if a["neg"] else "") + key, subject]
+        if key in ("r", "s"):
+            fields.append(a["action"] or "<?>")
+        if key != "s":
+            fields.append(value or "<?>")
+        return " ".join(fields)
+
+    def noun_list(self, words, case, negative=False):
+        """Parse a whole list. Pronouns retain the exact case used by the speaker."""
+        if not words or len(words)%2==0 or any(w not in ("и",",") for w in words[1::2]):
+            return []
+        found = []
+        for w in words[::2]:
+            pronoun = PRONOUN.fullmatch(w)
+            pos = "NPRO" if pronoun else "NOUN"
+            parses = [p for p in self.morph.parse(w) if p.is_known and p.tag.POS==pos and "Abbr" not in p.tag]
+            options = [p for p in parses if p.tag.case==case]
+            if not options and case=="accs" and negative:
+                options = [p for p in parses if p.tag.case=="gent"]
+            if not options:
+                return []
+            form = person_name(options) or options[0]
+            if not pronoun and case=="nomn" and form.tag.number=="plur":
+                name = w+":мн"
+            else:
+                name = w if pronoun else self.noun(form.normal_form)
+            if name not in found:
+                found.append(name)
+        return found
+
+    @staticmethod
+    def predicate(form, subject):
+        """Same finite form for a distributed statement and its question."""
+        if subject.endswith(":мн"):
+            return form.word
+        gender = {"м":"masc", "ж":"femn", "ср":"neut", "он":"masc",
+                  "она":"femn","оно":"neut"}.get(subject.partition(":")[2] or subject)
+        grams = {"sing"}
+        if form.tag.tense=="past" or form.tag.POS in ("ADJS","PRTS"):
+            if not gender:
+                # Common-gender names do not justify picking masc or femn.
+                return form.normal_form if form.tag.POS=="VERB" else form.word
+            grams.add(gender)
+        elif form.tag.tense:
+            person = {"я":"1per","ты":"2per"}.get(subject,"3per")
+            grams.update({form.tag.tense, person})
+        inflected = form.inflect(grams)
+        return inflected.word if inflected else form.word
+
+    def possession(self, words, question, owner):
+        if words[:1]==["у"]:
+            pos = next((i for i,w in enumerate(words) if w in ("есть","нет")),None)
+            if pos is None:
+                return None
+            owner = self.noun_list(words[1:pos],"gent")
+            words = words[pos:]
+        if not owner or words[0] not in ("есть","нет"):
+            return None
+        neg = words[0]=="нет"
+        objects = self.noun_list(words[1:],"gent" if neg else "nomn")
+        if not objects:
+            return None
+        sign = "?" if question else "+"
+        kind = "!h" if neg else "h"
+        lines = [f"{sign} {kind} {s} {o}" for s in owner for o in objects]
+        return Reading(lines, owner=owner)
+
+    def comparison(self, words, question, prior=None):
+        """Binary order, optionally qualified by the action being ordered."""
+        words = [w for w in words if w!="ли"]
+        markers = [i for i,w in enumerate(words) if w in ("после","более","менее")
+                   or comparative(self.morph,w)]
+        if len(markers)!=1:
+            return None
+        i = markers[0]
+        before,after = words[:i],words[i+1:]
+        action = words[i]
+        if action in ("более","менее") and after:
+            adjective = next((p for p in self.morph.parse(after[0]) if
+                              p.tag.POS in ("ADJF","ADJS","ADVB")),None)
+            if adjective:
+                action += "/"+after[0]
+                after = after[1:]
+        if after[:1]==[","]:
+            after = after[1:]
+        than = after[:1]==["чем"]
+        if than:
+            after = after[1:]
+        neg = before.count("не")==1
+        if neg:
+            before.remove("не")
+        if not before and prior and len(prior.actors)==1:
+            before = [prior.actors[0].partition(":")[0].lower()]
+        if len(before) not in (1,2,3) or len(after) not in (1,4):
+            return None
+        if len(before)>=2:
+            verb = next((p for p in self.morph.parse(before[1]) if p.is_known and
+                         p.tag.POS=="VERB" and "indc" in p.tag),None)
+            if not verb:
+                return None
+            action += "/"+verb.normal_form
+            if len(before)==3:
+                objects = self.noun_list(before[2:],"accs",neg)
+                if not objects or "tran" not in verb.tag:
+                    return None
+                action += "/"+objects[0].partition(":")[0]
+        left = self.noun_list(before[:1],"nomn")
+        right = self.noun_list(after[:1],"nomn" if than else "gent")
+        if len(before[0])==len(after[0])==1 and before[0].isalpha() and after[0].isalpha():
+            left,right = [before[0].upper()],[after[0].upper()]
+        if not left or not right:
+            return None
+        kind = "!r" if neg else "r"
+        prefix = f"{'?' if question else '+'} {kind} {left[0]}"
+        lines = [f"{prefix} {action} {right[0]}"]
+        if len(after)==4:
+            # Preserve the exact difference. Only a positive, asserted
+            # difference also entails the plain order. Do not add differences.
+            _,prep,n,unit = after
+            if prep!="на" or not self.positive_number(n) or not any(
+                    p.tag.POS=="NOUN" and p.is_known for p in self.morph.parse(unit)):
+                return None
+            base,sep,event = action.partition("/")
+            exact = f"{prefix} {base}:на:{n}:{unit}{sep}{event} {right[0]}"
+            if question or neg:
+                lines = []
+            lines.append(exact)
+        return Reading(lines,actors=left)
+
+    def positive_number(self, word):
+        return (int(word)>0 if word.isdecimal() else any(
+            p.is_known and (p.tag.POS=="NUMR" or p.normal_form=="один") and
+            p.tag.case in ("nomn","accs") for p in self.morph.parse(word)))
+
+    def place_phrase(self, words):
+        """Separate a prepositional adjunct. Reject multiple possible sites."""
+        found = []
+        for i,prep in enumerate(words[:-1]):
+            prep = self.morph.parse(prep)[0].normal_form
+            if prep not in PLACE_CASES:
+                continue
+            forms = [p for p in self.morph.parse(words[i+1]) if p.is_known and
+                     p.tag.POS=="NOUN" and "Abbr" not in p.tag and p.tag.case in PLACE_CASES[prep]]
+            if not forms:
+                continue
+            # Accusative after a preposition may be a destination. Only
+            # attach it to a clause that already has a direct object.
+            form = max(forms,key=lambda p:(p.tag.case!="accs",p.score,-len(p.normal_form)))
+            if form.normal_form in TIME_UNITS:
+                continue
+            found.append((i,prep,form))
+        if len(found)!=1:
+            return None
+        i,prep,form = found[0]
+        return words[:i]+words[i+2:],prep,form
+
+    def at_place(self, question, prior, site):
+        rest,prep,place = site
+        rest = [w for w in rest if w!="ли"]
+        if not rest:
+            return None
+        sign = "?" if question else "+"
+        reading = self.comparison(rest,question,prior)
+        if not reading and rest[0]=="ни" and rest.count("ни")>=2 and "не" in rest:
+            # Paired ни ... ни ... with a shared negative predicate.
+            rest = [w for w in rest if w!="ни"]
+        if not reading:
+            reading = self.simple_clause(rest,question,prior)
+        if place.tag.case=="accs" and (not reading or not all(
+                line.split()[1].lstrip("!")=="r" for line in reading.lines)):
+            return None
+        if not reading:
+            # A bare noun in a place is an existential, as is "есть N".
+            neg = rest[0]=="нет"
+            nouns = rest[1:] if rest[0] in ("есть","нет") else rest
+            subjects = self.noun_list(nouns,"gent" if neg else "nomn")
+            if subjects:
+                kind = "!p" if neg else "p"
+                reading = Reading([f"{sign} {kind} {s} есть" for s in subjects])
+            elif not neg and len(nouns)==2 and self.positive_number(nouns[0]):
+                subjects = self.noun_list(nouns[1:],"gent")
+                if subjects:
+                    reading = Reading([f"{sign} r {subjects[0]} количество {nouns[0]}"])
+        if not reading:
+            return None
+        for lines in (reading.lines,reading.joint):
+            for j,line in enumerate(lines):
+                lines[j] = f"{sign} %{prep}:{place.normal_form} {line[2:]}"
+        return reading
+
+    def clause(self, words, question, prior=None):
+        if not words:
+            return None
+        site = self.place_phrase(words)
+        if site:
+            located = self.at_place(question,prior,site)
+            if located:
+                return located
+        return self.comparison(words,question,prior) or self.simple_clause(words,question,prior)
+
+    def simple_clause(self, words, question, prior=None):
+        if not words:
+            return None
+        has = self.possession(words, question, prior.owner if prior else [])
+        if has:
+            return has
+        together = "вместе" in words
+        each = any(w in ("каждый","каждая","поодиночке") for w in words)
+        if together and each:
+            return None
+        words = [w for w in words if w not in ("вместе","каждый","каждая","поодиночке","ли")]
+        if question and words and words[-1] in ("один","одна","сам","сама"):
+            words.pop()
+        for pos,word in enumerate(words):
+            verbs = [p for p in self.morph.parse(word) if p.is_known and
+                     ((p.tag.POS=="VERB" and "indc" in p.tag) or
+                      p.tag.POS in ("ADJS","PRTS"))]
+            if not verbs:
+                continue
+            neg = pos>0 and words[pos-1]=="не"
+            left,right = words[:pos-int(neg)],words[pos+1:]
+            if question and len(left)>1 and left[-1] in ("один","одна","сам","сама"):
+                left = left[:-1]
+            if left:
+                splits = [(self.noun_list(left,"nomn"),right)]
+                if question or not splits[0][0]:
+                    splits.append((self.noun_list(right,"nomn"),left))
+            elif prior and prior.actors:
+                # Only inherit an omitted subject, never polarity or an object.
+                splits = [(prior.actors,right)]
+            else:
+                splits = [(self.noun_list(right[:i],"nomn"),right[i:])
+                          for i in range(1,len(right)+1,2)]
+            for subjects,after in splits:
+                if not subjects:
+                    continue
+                multiple = len(subjects)>1
+                plural = multiple or subjects[0] in ("мы","вы","они") or subjects[0].endswith(":мн")
+                person = ("1per" if any(s in ("я","мы") for s in subjects) else
+                          "2per" if any(s in ("ты","вы") for s in subjects) else "3per")
+                verb = next((v for v in verbs if v.tag.number==("plur" if plural else "sing")
+                             and v.tag.person in (None,person)),None)
+                if not verb or ((together or each) and not multiple):
+                    continue
+                direction = len(after)==1 and after[0] in DIRECTIONS
+                if not after:
+                    # Inverted transitive predicates may have an object but no subject.
+                    if "tran" in verb.tag and not prior:
+                        possible_objects = left or right
+                        if (not left or multiple) and self.noun_list(possible_objects,"accs"):
+                            continue
+                    objects = [""]
+                elif verb.tag.POS!="VERB":
+                    continue
+                elif direction:
+                    objects = after
+                elif after[0] in ("с","со","к","ко") and len(after)>1:
+                    case = "ablt" if after[0] in ("с","со") else "datv"
+                    objects = self.noun_list(after[1:],case)
+                elif after[0]=="в":
+                    objects = self.noun_list(after[1:],"accs")
+                elif "tran" in verb.tag:
+                    objects = self.noun_list(after,"accs",neg)
+                else:
+                    objects = self.noun_list(after,"datv")
+                if not objects:
+                    continue
+                kind = "r" if after else "p"
+                prefix = ("? " if question else "+ ") + ("!" if neg else "") + kind
+                suffix = ""
+                if after and after[0] in ("с","со","к","ко"):
+                    suffix = "/"+after[0][0]
+                joint = []
+                if multiple and (together or (after and not direction and not each)):
+                    group = "+".join(sorted(s.split(":")[0] for s in subjects)) + ":мн"
+                    joint = [f"{prefix} {group} {verb.word}{suffix} {o}".rstrip() for o in objects]
+                    if together:
+                        return Reading(joint,actors=subjects)
+                lines = []
+                for s in subjects:
+                    action = self.predicate(verb,s) if multiple else verb.word
+                    lines.extend(f"{prefix} {s} {action}{suffix} {o}".rstrip() for o in objects)
+                return Reading(lines,joint,actors=subjects)
+        return None
+
+    def relation_lists(self, text, *, split=False):
+        body = text.rstrip(".!?").strip().lower()
+        if not re.fullmatch(r"[а-яёa-z0-9,\s]+", body):
+            return None
+        words = re.findall(r"[а-яёa-z]+|[0-9]+|,", body)
+        question = text.endswith("?") or "ли" in words
+        reading = self.clause(words,question)
+        if not reading and split:
+            # Try a boundary only if both halves are complete clauses.
+            for i,w in enumerate(words):
+                if w not in ("и","а","но") or not i:
+                    continue
+                left = self.clause(words[:i-int(words[i-1]==",")],question)
+                if not left:
+                    continue
+                right = self.clause(words[i+1:],question,left)
+                if not right:
+                    continue
+                if left.joint and right.joint and left.actors!=right.actors:
+                    # Two unrelated group choices cannot share a single toggle.
+                    raise SeparateGroups
+                joint = []
+                if left.joint or right.joint:
+                    joint = (left.joint or left.lines) + (right.joint or right.lines)
+                reading = Reading(left.lines+right.lines,joint)
+                break
+        if not reading:
+            return None
+        if len(reading.lines)>MAX_CARDS:
+            raise TooManyCards(len(reading.lines))
+        return Draft(text,"",reading.lines,joint=reading.joint)
+
+    def conditional(self, text):
+        line = compile_rule(self,text)
+        return Draft(text,"",[line]) if line else None
+
+    def coordinated(self, text):
+        """Return just the shared unary statements, without splitting clauses."""
+        if "?" in text or "и" not in text.lower().split():
+            return []
+        d = self.relation_lists(text)
+        if d and len(d.lines)>1 and all(x.startswith(("+ p ","+ !p ")) for x in d.lines):
+            return d.lines
+        return []
+
+    def example(self, text):
+        """A syntax hint only, never injected into memory or feedback."""
+        words = re.findall(r"[а-яёa-z]+|\d+", text, re.I)
+        if not words:
+            return ""
+        nouns, predicates = [], []
+        for word in words:
+            variants = self.morph.parse(word)
+            noun = next((p for p in variants if p.is_known and p.tag.POS=="NOUN"
+                         and p.tag.case=="nomn"), None)
+            if noun:
+                nouns.append(self.noun(noun.normal_form))
+            elif variants[0].tag.POS in ("VERB","ADJS","PRTS","ADVB"):
+                predicates.append(word.lower())
+        subject = nouns[0] if nouns else "_"
+        value = predicates[-1] if predicates else words[-1].lower()
+        sign = "?" if "?" in text else "+"
+        kind = "!p" if "не" in text.lower().split() else "p"
+        return f"{sign} {kind} {subject} {value}"
+
+    def literal_decode(self, row, ops, output):
+        # Morphology must not change the form of a pronoun selected by a pointer.
+        result = self.decode(row,ops,output)
+        words = self.tokens(row)
+        for card,positions in zip(result["cards"],output[1]):
+            for slot,pos in zip(("claim","premise"),(0,3)):
+                for key,j in (("subject",pos),("value",pos+2)):
+                    token = words[positions[j]].lower()
+                    if card[slot][key] and PRONOUN.fullmatch(token):
+                        card[slot][key] = token
+            speaker = words[positions[6]].lower()
+            if card["speaker"] and PRONOUN.fullmatch(speaker):
+                card["speaker"] = speaker
+        return result
+
+    def draft(self, text, previous):
+        # The pointer must not copy a name or a predicate from a previous
+        # sentence. Resolve open slots against the full C dialogue instead.
+        rule = self.conditional(text)
+        if rule:
+            return rule
+        row = dict(text=text, previous="")
+        self.tokens(row)
+        pronouns = PRONOUN.findall(text.lower())
+        context = previous if pronouns else ""
+        try:
+            self.tokens(dict(text=text, previous=context))
+        except ValueError:
+            context = ""
+        relations = self.relation_lists(text, split=True)
+        if relations:
+            relations.previous = context
+            return relations
+        pred = self.extract(self.pair, [row], self.literal_decode)[0][0]
+        cards = pred["cards"]
+        question = text.endswith("?") or pred["mode"] == "question"
+        mention = pronouns[0] if len(pronouns)==1 and pronouns[0] in (
+            "я","ты","мы","вы","он","она","оно","они") else ""
+        lines = []
+        for c in cards:
+            a = c["claim"].copy()
+            tokens = ["?" if question else "+"]
+            if c["time"] >= 0:
+                tokens.append("@"+str(c["time"]))
+            if c["source"] == "RUMOR":
+                tokens.append("U")
+            if c["source"] == "REPORT":
+                tokens.append("R:" + (self.noun(c["speaker"]).split(":")[0] or "<?>"))
+            if c["source"] == "CONDITION":
+                tokens += ["if", self.atom(c["premise"], tags=False), ">"]
+            tokens.append(self.atom(a, mention, c["source"]!="CONDITION"))
+            if a["kind"] == "SAID":
+                tokens += [">", self.atom(c["premise"], tags=False)]
+            lines.append(" ".join(tokens))
+        return Draft(text, context, lines)
+
+
+def unpack(parts):
+    def atom(i):
+        return dict(kind=KINDS[int(parts[i])], neg=bool(int(parts[i+1])),
+                    subject=parts[i+2].lower(), action=parts[i+3].lower(), value=parts[i+4].lower())
+    card = dict(source=SOURCES[int(parts[1])], time=int(parts[2]),
+                ref=int(parts[3]), speaker=parts[4].lower(),
+                claim=atom(5), premise=atom(10), missing=0)
+    if parts[15]:
+        card["place"] = dict(relation=parts[15].lower(),object=parts[16].lower())
+    return int(parts[0]),card
+
+
+class Backend:
+    def __init__(self, exe, trace):
+        args = [exe, "dialog", "--wire"] + (["--trace"] if trace else [])
+        self.child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      text=True, encoding="utf-8")
+        self.waiting = False
+        import pymorphy3
+        self.keys = PredicateKeys(pymorphy3.MorphAnalyzer())
+        self.rule_phrases = {}
+        self.saved_state = None
+        self.surface = {}
+        self.claims = {}
+        self.last_claim = None
+
+    def correction(self, line):
+        fields = line.split()
+        if len(fields)==3:
+            claim = self.last_claim
+        elif len(fields)==4 and fields[1].startswith("#") and fields[1][1:].isdecimal():
+            claim = self.claims.get(int(fields[1][1:]))
+        else:
+            return line
+        if not claim or claim["kind"] not in ("RELATION","PROPERTY"):
+            return line
+        kind = CODES[claim["kind"]]
+        old,new = fields[-2:]
+        if old.lower()==claim["subject"] or (kind=="r" and old.lower()==claim["value"]):
+            return line
+        predicate = claim["action" if kind=="r" else "value"]
+        if self.keys.action(old,kind)==predicate:
+            fields[-2:] = [predicate,self.keys.action(new,kind)]
+        return " ".join(fields)
+
+    def remember_rule(self, line):
+        # Restore the wording of a missing premise in the diagnostic message.
+        for atom,key in zip(re.split(r" [&>] "," ".join(line.split()[2:])),
+                            re.split(r" [&>] ",self.keys.command(line)[5:])):
+            fields = atom.split()
+            fields[1] = fields[1].partition(":")[0]
+            if fields[0].lstrip("!") in ("r","h"):
+                fields[-1] = fields[-1].partition(":")[0]
+            phrase = " ".join(fields)
+            canonical = key.split()
+            canonical[1] = fields[1]
+            if fields[0].lstrip("!") in ("r","h"):
+                canonical[-1] = fields[-1]
+            self.rule_phrases[" ".join(canonical)] = phrase
+
+    def explain(self, message):
+        prefix,sep,atom = message.rstrip("\n").partition(": ")
+        if sep and atom in self.rule_phrases:
+            return prefix+sep+self.rule_phrases[atom]+"\n"
+        # Each proof row uses the inflections of its own supporting card.
+        row = re.match(r"^\s*#([0-9]+) ",message)
+        if row:
+            forms = self.surface.get(int(row[1]),{})
+            return re.sub(r"\S+",lambda m: forms.get(m[0],m[0]),message)
+        return message
+
+    def send(self, line):
+        # Preview keeps the wording. The wire carries canonical predicates,
+        # including for directly typed cards in the encoder interface.
+        original = line
+        if line=="/reset":
+            self.rule_phrases.clear()
+            self.surface.clear()
+            self.claims.clear()
+            self.last_claim = None
+        if line.startswith("! ") and not self.waiting:
+            line = self.correction(line)
+        if line=="/begin":
+            self.saved_state = (self.rule_phrases.copy(), self.claims.copy(),
+                                self.last_claim, self.surface.copy())
+        if line=="/rollback" and self.saved_state is not None:
+            self.rule_phrases, self.claims, self.last_claim, self.surface = self.saved_state
+        if line in ("/commit","/rollback","/reset"):
+            self.saved_state = None
+        if line.startswith(("+ ","? ")):
+            line = self.keys.command(line)
+        self.child.stdin.write(line+"\n")
+        self.child.stdin.flush()
+        output, applied = [], []
+        for s in self.child.stdout:
+            if s.startswith("\x1fend\t"):
+                self.waiting = int(s.split("\t")[1]) != 0
+                for idx,card in applied:
+                    self.last_claim = card["claim"]
+                    if idx:
+                        self.claims[idx] = self.last_claim
+                        forms = {key:word for key,word in zip(line.split(),original.split())
+                                 if key!=word}
+                        if original.startswith("! "):
+                            forms = {**self.surface.get(idx,{}),**forms}
+                        self.surface[idx] = forms
+                if applied and original.startswith("+ if "):
+                    self.remember_rule(original)
+                return "".join(output), applied
+            if s.startswith("\x1fcard\t"):
+                applied.append(unpack(s.rstrip("\n").split("\t")[1:]))
+            else:
+                output.append(self.explain(s))
+        raise RuntimeError("Процесс nerve завершился")
+
+    def validate(self, lines):
+        if not 1<=len(lines)<=MAX_CARDS or any(not x.startswith(("+ ", "? ")) for x in lines):
+            raise ValueError(f"Нужно от 1 до {MAX_CARDS} карточек с + или ?.")
+        if len({x[0] for x in lines})!=1:
+            raise ValueError("Разделите вопросы и сообщения.")
+        for i,cmd in enumerate(lines, 1):
+            if len(cmd.encode())>=2047:
+                raise ValueError("Слишком длинная карточка.")
+            canonical = self.keys.command(cmd)
+            if ("<?>" in cmd or self.send("/check " + cmd)[0].strip()!="OK" or
+                    (canonical!=cmd and self.send("/check " + canonical)[0].strip()!="OK")):
+                raise ValueError(f"Проверьте тип и поля карточки №{i}.")
+
+    def close(self):
+        self.child.stdin.close()
+        self.child.stdout.close()
+        return self.child.wait()
+
+
+@dataclass
+class Draft:
+    text: str
+    previous: str
+    lines: list
+    edited: bool = False
+    applied: list = field(default_factory=list)
+    saved_id: str = ""
+    example: str = ""
+    blocked: bool = False
+    joint: list = field(default_factory=list)
+    guard: CardGuard = None
+    clarification: str = ""
+    bound: list = field(default_factory=list)
+    links: list = field(default_factory=list)
+
+    def error(self, message):
+        # Keep the last valid draft for editing but never commit it by accident.
+        self.blocked = True
+        if isinstance(message, IncompleteCard):
+            self.clarification = str(message)
+            print(self.clarification)
+            print("Уточните формулировку. Как записать эту фразу целиком?")
+            print("Введите её заново, исправьте карточки или ответьте «нет».")
+            return
+        print("Ошибка формата.", message)
+        if self.example:
+            print("Пример для вашей фразы")
+            print(self.example)
+        print("Введите исправленную строку или «нет».")
+
+    def preview(self, backend, lines, edited=False, replacements=()):
+        bound,links = bind_rule(self.text,lines,self.guard) if self.guard else (lines,[])
+        if self.guard:
+            backend.validate(bound)
+            self.guard.check(self.text,lines,edited=edited,replacements=replacements)
+        if not edited:
+            missing = set(PRONOUN.findall(self.text.lower())) - set(PRONOUN.findall(" ".join(lines).lower()))
+            if missing:
+                raise IncompleteCard("Потеряно местоимение «" + "», «".join(sorted(missing)) + "».")
+        if not self.guard:
+            backend.validate(lines)
+        self.clarification = ""
+        if edited:
+            self.joint = []
+        self.lines = lines
+        self.bound = bound if links else []
+        self.links = links
+        if not self.example or edited:
+            self.example = " ; ".join(lines)
+        self.blocked = False
+        self.edited |= edited
+        self.show()
+
+    def show(self):
+        if self.joint:
+            print("Как понимать общее действие?")
+            print(f"1 — каждый по отдельности ({len(self.lines)})")
+            print("\n".join(self.lines))
+            print(f"2 — вместе, одной группой ({len(self.joint)})")
+            print("\n".join(self.joint))
+            print("Выберите «каждый» или «вместе». Можно ввести свои карточки или «нет».")
+            return
+        print("Карточка" if len(self.lines)==1 else "Карточки")
+        print("\n".join(self.lines) or "Нет разбора.")
+        if self.links:
+            print(", ".join(self.links))
+        print("Подтвердить? да / нет / исправленная карточка")
+
+    def select(self, together, backend):
+        selected = self.joint if together else self.lines
+        # A group key may exceed the C word size even though each individual fits.
+        backend.validate(selected)
+        if self.guard:
+            self.guard.check(self.text,selected)
+        self.clarification = ""
+        self.lines = selected
+        self.joint = []
+        self.example = " ; ".join(selected)
+        self.blocked = False
+        self.show()
+
+    def edit(self, line, encoder, backend):
+        replacements = []
+        m = REPLACE.fullmatch(line)
+        if m or line.startswith("! "):
+            if self.joint:
+                raise ValueError("Сначала выберите «каждый» или «вместе».")
+            if not m and len(line.split())!=3:
+                raise ValueError("После ! нужны старое и новое значения.")
+            old, new = m.groups() if m else line[2:].split()
+            items = [cmd.split() for cmd in self.lines]
+            hits = [(cmd, i) for cmd in items for i,w in enumerate(cmd)
+                    if i>=2 and w.split(":")[0].casefold()==old.casefold()]
+            if len(hits)!=1:
+                raise ValueError("Укажите карточку целиком.")
+            cmd, i = hits[0]
+            cmd[i] = new
+            replacements.append((old.partition(":")[0],new.partition(":")[0]))
+            lines = [" ".join(cmd) for cmd in items]
+        else:
+            lines = [x.strip() for x in line.split(";")]
+        self.preview(backend, [tag_fields(x, encoder) for x in lines], edited=True, replacements=replacements)
+
+    def lexical_cards(self, cards):
+        """Undo dialogue resolution only in the feedback copy of simple atoms."""
+        wanted = set(PRONOUN.findall(self.text.lower()))
+        if not wanted:
+            return True
+        seen = set()
+        for cmd,card in zip(self.lines,cards):
+            words = cmd.lower().split()
+            i = 1
+            while i<len(words) and (words[i].startswith(("@","%","r:")) or words[i]=="u"):
+                i += 1
+            if i>=len(words) or words[i].lstrip("!") not in ("p","h","m","r"):
+                return False
+            atom = card["claim"].copy()
+            for key,word in (("subject",words[i+1]),("value",words[-1])):
+                token = word.partition(":")[0]
+                if token in wanted:
+                    atom[key] = token
+                    seen.add(token)
+            card["claim"] = atom
+        return wanted==seen
+
+    def save(self):
+        # References in a training row are local to that row, not session IDs.
+        index = {i:k+1 for k,(i,_) in enumerate(self.applied) if i}
+        cards = [dict(c, ref=index.get(c["ref"], 0)) for i,c in self.applied]
+        compound = any(c["source"]=="CONDITION" and c["ref"] for _,c in self.applied)
+        target = FEEDBACK
+        mode = "question" if self.applied[0][0]==0 else "statement"
+        for k,c in enumerate(cards):
+            if c["ref"]:
+                first = cards[c["ref"]-1]
+                if (c["ref"]>k or first["source"]!="REPORT" or
+                        first["claim"]!=c["premise"] or first["speaker"]!=c["speaker"]):
+                    raise ValueError("Нарушена связь между сообщением и цитатой.")
+        row = dict(id="dialog-"+uuid.uuid4().hex, text=self.text, previous=self.previous,
+                   mode=mode, cards=cards, refs=[], group="dialog", typo=False,
+                   commands=self.lines)
+        if not self.lexical_cards(cards):
+            # Explicit replacements of pronouns are dialogue annotations.
+            target = FEEDBACK.with_suffix(".context.jsonl")
+            row["format"] = "dialog-context"
+        elif any("place" in c for c in cards):
+            # The frozen network has no place head. Preserve its full target.
+            target = FEEDBACK.with_suffix(".places.jsonl")
+            row["format"] = "dialog-place"
+        elif len(cards)>MODEL_SLOTS or any("+" in c["claim"]["subject"] for c in cards):
+            # Preserve the entire correction; the frozen network has only
+            # three slots and cannot point at a synthetic group name.
+            target = FEEDBACK.with_suffix(".lists.jsonl")
+            row["format"] = "dialog-list"
+        if compound:
+            # Current heads cannot label AND_PART. Keep the complete commands
+            # separately, never train on a rule silently reduced to one premise.
+            target = FEEDBACK.with_suffix(".rules.jsonl")
+            row.pop("cards")
+            row["format"] = "dialog-rule"
+        if self.saved_id:
+            row["supersedes"] = self.saved_id
+        raw = (json.dumps(row, ensure_ascii=False, separators=(",",":"))+"\n").encode()
+        fd = os.open(target, os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd,"ab",buffering=0) as f:
+            if f.write(raw)!=len(raw):
+                raise OSError("Неполная запись.")
+        self.saved_id = row["id"]
+        print("Исправление сохранено в", target)
+
+
+def tag_fields(line, encoder):
+    """Manual edits keep explicit labels, otherwise infer noun gender."""
+    words = line.split()
+    i = 1
+    while i<len(words) and (words[i].startswith(("@","%","R:")) or words[i]=="U"):
+        i += 1
+    if i+2<len(words) and words[i].lstrip("!") in ("p","h","m","r","s"):
+        words[i+1] = encoder.noun(words[i+1])
+        if words[i].lstrip("!") in ("h","r"):
+            words[-1] = encoder.noun(words[-1])
+    return " ".join(words)
+
+
+class Session:
+    def __init__(self, backend):
+        self.backend = backend
+        self.encoder = None
+        self.guard = None
+        self.reset()
+
+    def reset(self):
+        self.draft = self.rejected = self.resolving = self.last = None
+        self.history = {}
+        self.previous = ""
+
+    def confirm(self):
+        d = self.draft
+        if d.blocked:
+            d.error(IncompleteCard(d.clarification) if d.clarification else "Сначала исправьте карточку.")
+            return
+        if d.joint:
+            print("Сначала выберите «каждый» или «вместе».")
+            return
+        multi = len(d.lines)>1
+        if multi:
+            self.backend.send("/begin")
+        messages = []
+        d.applied = []
+        for cmd in d.bound or d.lines:
+            out, records = self.backend.send(cmd)
+            if self.backend.waiting and not multi:
+                self.resolving, self.draft = d, None
+                print(out, end="")
+                return
+            if len(records)!=1:
+                if multi:
+                    self.backend.send("/rollback")
+                    print("Набор не принят. Уточните поля всех карточек.")
+                else:
+                    print(out,end="")
+                    if out.strip()=="неизвестно":
+                        self.rejected,self.draft=d,None
+                return
+            if multi and cmd.startswith("?"):
+                out = cmd + " → " + out
+            messages.append(out)
+            d.applied.extend(records)
+        if multi:
+            self.backend.send("/commit")
+        self.draft = None
+        print("".join(messages),end="")
+        self.accepted(d)
+
+    def accepted(self, d):
+        self.previous = d.text
+        self.last = d
+        for i,_ in d.applied:
+            if i:
+                self.history[i] = d
+        if d.edited:
+            try:
+                d.save()
+            except (OSError,ValueError) as error:
+                print("Карточка принята. Исправление не записано.",error)
+
+    def manual(self, line, correction):
+        was_waiting = self.backend.waiting
+        target = self.last
+        if correction and line.startswith("! #"):
+            key = line.split()[1][1:]
+            target = self.history.get(int(key)) if key.isdecimal() else None
+        if correction and target and not was_waiting:
+            m = REPLACE.fullmatch(line)
+            fields = line.split()
+            if m or len(fields) in (3,4):
+                old,new = m.groups() if m else fields[-2:]
+                # Apply the same spelling and gender convention as for a draft.
+                old = self.encoder.noun(old).split(":")[0]
+                idx = target.applied[-1][0]
+                if not m and len(fields)==4 and fields[1][1:].isdecimal():
+                    idx = int(fields[1][1:])
+                a = next((c["claim"] for i,c in target.applied if i==idx), None)
+                if a and (a["subject"]==old.lower() or
+                          (a["kind"] in ("HAS","RELATION") and a["value"]==old.lower())):
+                    new = self.encoder.noun(new)
+                line = " ".join(["!"]+([] if m else fields[1:-2])+[old,new])
+        out, records = self.backend.send(line)
+        print(out,end="")
+        if was_waiting:
+            if not self.backend.waiting:
+                d,self.resolving = self.resolving,None
+                if d and records:
+                    d.applied = records
+                    self.accepted(d)
+                else:
+                    self.last = None
+            return
+        if correction and target and records:
+            key,card = records[0]
+            for j in reversed(range(len(target.applied))):
+                i = target.applied[j][0]
+                if i==key:
+                    target.applied[j] = (key,card)
+                    target.lines[j] = line
+                    target.edited = True
+                    self.accepted(target)
+                    return
+        if records:
+            self.last = None
+            self.previous = ""
+
+    def handle(self, line):
+        if not line:
+            return
+        if any(ord(c)<32 for c in line) or len(line.encode())>=2047:
+            if self.draft:
+                self.draft.error("Слишком длинная строка или управляющий символ.")
+            else:
+                print("Ошибка: слишком длинная строка или управляющий символ")
+            return
+        if line=="/help":
+            print(HELP)
+            return
+        if line in ("/reset","/cancel"):
+            if line=="/reset":
+                self.reset()
+            else:
+                self.resolving = self.draft = self.rejected = None
+            out,_ = self.backend.send(line)
+            print(out,end="")
+            return
+        correction = line.startswith("! ") or bool(REPLACE.fullmatch(line))
+        if self.backend.waiting:
+            if self.resolving and not correction:
+                line = line.rstrip(".")
+                if line and not line.startswith("="):
+                    line = self.encoder.noun(line).split(":")[0]
+            if line:
+                self.manual(line, correction)
+            return
+        if line=="/edit" or line.startswith("/edit "):
+            if not self.draft:
+                self.draft,self.rejected=self.rejected,None
+            if not self.draft:
+                print("Нет карточки для исправления.")
+                return
+            if line=="/edit":
+                if self.draft.blocked:
+                    self.draft.error("Сначала исправьте карточку.")
+                else:
+                    self.draft.show()
+                return
+            line=line[6:].strip()
+        if self.draft:
+            reply = line.casefold()
+            if self.draft.joint and reply in ("1","каждый","по отдельности","отдельно","2","вместе"):
+                try:
+                    self.draft.select(reply in ("2","вместе"), self.backend)
+                except ValueError as error:
+                    self.draft.error(error)
+            elif reply in ("да","д","yes","y","ок"):
+                self.confirm()
+            elif line.casefold() in ("нет","н","no","n"):
+                self.rejected,self.draft=self.draft,None
+                print("Отклонено. Для исправления введите /edit и карточку.")
+            elif self.draft.clarification and not correction and not line.startswith(("+","?","!","/")):
+                # A clarification is a fresh utterance. The rejected reading
+                # has never touched dialogue memory or the correction journal.
+                self.draft = None
+                self.handle(line)
+            else:
+                try:
+                    self.draft.edit(line,self.encoder,self.backend)
+                except ValueError as error:
+                    self.draft.error(error)
+            return
+        self.rejected = None
+        if line.split()[0] in ("+","?","!","=") or correction:
+            if line.split()[0] in ("+","?") and self.backend.send("/check "+line)[0].strip()=="OK":
+                if self.guard is None:
+                    import pymorphy3
+                    self.guard = CardGuard(pymorphy3.MorphAnalyzer())
+                try:
+                    self.guard.check("",[line])
+                except IncompleteCard as error:
+                    print(error, "Уточните карточку и введите её заново.")
+                    return
+            self.manual(line,correction)
+            return
+        if line.startswith("/") or line.casefold() in ("да","нет"):
+            print("Введите фразу или /help.")
+            return
+        if self.encoder is None:
+            if sys.stdin.isatty():
+                print("Загружаю локальный RuBERT…")
+            try:
+                self.encoder = Encoder()
+            except (ImportError,OSError,RuntimeError) as error:
+                print("Не удалось загрузить локальный encoder.",error)
+                return
+        try:
+            self.draft = self.encoder.draft(line,self.previous)
+            if self.guard is None:
+                self.guard = CardGuard(self.encoder.morph)
+            self.draft.guard = self.guard
+        except IncompleteCard as error:
+            if self.guard is None:
+                self.guard = CardGuard(self.encoder.morph)
+            self.draft = Draft(line,"",[],guard=self.guard)
+            self.draft.error(error)
+            return
+        except SeparateGroups:
+            print("Две разные группы. Введите каждую часть отдельно.")
+            return
+        except TooManyCards as error:
+            print(f"Получается {error.args[0]} карточек. Максимум {MAX_CARDS}. Разделите фразу.")
+            return
+        except ValueError:
+            print("Слишком длинная фраза для encoder. Разделите её.")
+            return
+        except (IndexError, AssertionError, RuntimeError) as error:
+            print("Encoder не смог разобрать фразу.", error)
+            return
+        try:
+            self.draft.preview(self.backend, self.draft.lines)
+        except IncompleteCard as error:
+            self.draft.error(error)
+        except ValueError as error:
+            hint = self.encoder.example(line)
+            try:
+                self.backend.validate([hint])
+            except ValueError:
+                hint = ""
+            self.draft.example = hint
+            self.draft.error(error)
+
+
+def main():
+    backend = Backend(sys.argv[1], "--trace" in sys.argv[2:])
+    session = Session(backend)
+    if sys.stdin.isatty():
+        print("Введите фразу или /help. Выход /quit.")
+    try:
+        for s in sys.stdin:
+            line = s.strip()
+            if line=="/quit":
+                break
+            session.handle(line)
+    except KeyboardInterrupt:
+        pass
+    except (BrokenPipeError,RuntimeError) as error:
+        print(error,file=sys.stderr)
+        return 2
+    finally:
+        status = backend.close()
+    return status
+
+
+if __name__=="__main__":
+    sys.exit(main())

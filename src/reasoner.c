@@ -2,6 +2,23 @@
 #include "evolve.h"
 #include "numbers.h"
 #include <stdlib.h>
+/* A future trigger is a one-way obligation. Only an unqualified
+   completion can discharge it. Never infer the past by contraposition. */
+static const char *predicate(const Atom *a) {
+    return a->kind==RELATION?a->action:a->kind==PROPERTY?a->value:"";
+}
+static bool prospective(const Atom *a) {
+    const char *key=predicate(a);
+    return !strncmp(key,"upon/",5) || !strncmp(key,"when/",5) || !strncmp(key,"fut/",4);
+}
+Atom premise_goal(Atom a) {
+    if(!a.neg && !strncmp(predicate(&a),"upon/",5)) {
+        char *key=a.kind==RELATION?a.action:a.value;
+        memmove(key,key+5,strlen(key+5)+1);
+    }
+    return a;
+}
+
 /* Backward chaining. Each edge reduces a goal to one necessary proof obligation. */
 static bool reduce_goal(Atom g,const Card *c,bool joint,Atom *out) {
     Atom a=c->claim;
@@ -31,29 +48,29 @@ static bool reduce_goal(Atom g,const Card *c,bool joint,Atom *out) {
     return true;
 }
 /* Use only undisputed positive assignments in derived proofs. */
-static bool disputed(const Memory *m,const Facts *f,Id id,int time) {
+static bool disputed(const Memory *m,const Facts *f,Id id,FactScope scope) {
     const Atom *a=&memory_get(m,id)->claim;
     for(Id j=facts_first(f,a);j;j=f->next[j]) {
         const Atom *b=&memory_get(m,j)->claim;
-        if(b->neg && same_key(*a,*b) && facts_active(f,m,j,time)) return true;
+        if(b->neg && same_key(*a,*b) && facts_in_scope(f,m,j,scope)) return true;
     }
     if(!(f->relation[id]&FUNCTIONAL)) return false;
     for(Id j=1;j<=m->count;j++) {
         const Atom *b=&memory_get(m,j)->claim;
         if(!b->neg && b->kind==RELATION && !strcmp(a->subject,b->subject) &&
            !strcmp(a->action,b->action) && strcmp(a->value,b->value) &&
-           facts_active(f,m,j,time)) return true;
+           facts_in_scope(f,m,j,scope)) return true;
     }
     return false;
 }
 
-static bool functional_conflict(const Memory *m,const Facts *f,const Atom *goal,int time) {
+static bool functional_conflict(const Memory *m,const Facts *f,const Atom *goal,FactScope scope) {
     if(goal->kind!=RELATION) return false;
     for(Id i=1;i<=m->count;i++) {
         if(!(f->relation[i]&FUNCTIONAL)) continue;
         const Atom *a=&memory_get(m,i)->claim;
         if(!a->neg && !strcmp(a->subject,goal->subject) && !strcmp(a->action,goal->action)
-           && facts_active(f,m,i,time)) return disputed(m,f,i,time);
+           && facts_in_scope(f,m,i,scope)) return disputed(m,f,i,scope);
     }
     return false;
 }
@@ -61,25 +78,40 @@ static bool functional_conflict(const Memory *m,const Facts *f,const Atom *goal,
 /* A path starts with the requested action. Further steps must preserve that
    action by transitivity or by an explicitly ordered composition. */
 static Path relation_path(const Memory *m,const Facts *f,const Atom *goal,
-                          int time,unsigned budget,bool *limited) {
-    const char *start=goal->neg ? goal->value : goal->subject;
-    const char *end=goal->neg ? goal->subject : goal->value;
+                          FactScope scope,unsigned budget,bool *limited) {
+    /* For explicitly declared spatial predicates the place is the endpoint.
+       Ordinary relations instead require identical places along the path. */
+    bool spatial=goal->kind==PROPERTY;
+    const char *value=spatial ? scope.place->object : goal->value;
+    const char *start=goal->neg ? value : goal->subject;
+    const char *end=goal->neg ? goal->subject : value;
     typedef struct { Id id; bool first,continuation; } Edge;
     Edge edges[LIMIT];
     unsigned n=0;
     for(Id i=1;i<=m->count;i++) {
-        const Atom *a=&memory_get(m,i)->claim;
-        if(a->kind!=RELATION || a->neg || !facts_active(f,m,i,time)) continue;
+        const Card *card=memory_get(m,i);
+        const Atom *a=&card->claim;
+        if(a->kind!=goal->kind || a->neg)continue;
         unsigned flags=f->relation[i];
+        if(spatial) {
+            if(!flags || strcmp(a->value,goal->value) ||
+               strcmp(card->place.relation,scope.place->relation) ||
+               !facts_active(f,m,i,scope.time))continue;
+            FactScope local={scope.time,&card->place};
+            if(!disputed(m,f,i,local))
+                edges[n++]=(Edge){i,!goal->neg || (flags&ASYMMETRIC),flags&TRANSITIVE};
+            continue;
+        }
+        if(!facts_in_scope(f,m,i,scope))continue;
         bool same=!strcmp(a->action,goal->action);
         if(goal->neg && same && (flags&FUNCTIONAL) &&
            !strcmp(a->subject,goal->subject) && strcmp(a->value,goal->value) &&
-           !disputed(m,f,i,time))
+           !disputed(m,f,i,scope))
             return (Path){.n=1,.ids={i}};
         bool first=same && (!goal->neg || (flags&ASYMMETRIC));
         bool continuation=(same && (flags&TRANSITIVE)) ||
                           composes(&f->compositions,goal->action,a->action);
-        if((first || continuation) && !disputed(m,f,i,time))
+        if((first || continuation) && !disputed(m,f,i,scope))
             edges[n++]=(Edge){i,first,continuation};
     }
     /* BFS visits each endpoint once. Keep original card IDs for the proof. */
@@ -90,9 +122,10 @@ static Path relation_path(const Memory *m,const Facts *f,const Atom *goal,
         for(unsigned i=0;i<n;i++) {
             if(head ? !edges[i].continuation : !edges[i].first) continue;
             Id id=edges[i].id;
-            const Atom *a=&memory_get(m,id)->claim;
-            if(strcmp(a->subject,queue[head].name)) continue;
-            if(!strcmp(a->value,end)) {
+            const Card *card=memory_get(m,id);
+            if(strcmp(card->claim.subject,queue[head].name)) continue;
+            const char *target=spatial ? card->place.object : card->claim.value;
+            if(!strcmp(target,end)) {
                 Path path={.n=1,.ids={id}};
                 for(unsigned k=head;k;k=queue[k].parent) {
                     if(path.n==budget) { *limited=true; return (Path){.too_long=true}; }
@@ -107,8 +140,8 @@ static Path relation_path(const Memory *m,const Facts *f,const Atom *goal,
             }
             /* The initial node has different allowed actions from later visits. */
             unsigned k=1;
-            while(k<count && strcmp(queue[k].name,a->value)) k++;
-            if(k==count) queue[count++]=(Visit){a->value,head,id};
+            while(k<count && strcmp(queue[k].name,target)) k++;
+            if(k==count) queue[count++]=(Visit){target,head,id};
         }
     }
     return (Path){0};
@@ -142,7 +175,7 @@ static Path joint_proof(const Memory *m,const Facts *f,Card q,Id id,
     const Card *rule=memory_get(m,id);
     Path all={0};
     q.premise=(Atom){0};
-    q.claim=rule->premise;
+    q.claim=premise_goal(rule->premise);
     Id ref=rule->ref;
     for(;;) {
         Path yes=reason_at(m,f,q,search,limited,level+1);
@@ -158,7 +191,7 @@ static Path joint_proof(const Memory *m,const Facts *f,Card q,Id id,
         if(!ref)break;
         const Card *part=memory_get(m,ref);
         if(!part || part->source!=AND_PART || part->missing)return (Path){0};
-        q.claim=part->claim;
+        q.claim=premise_goal(part->claim);
         ref=part->ref;
     }
     append_rule(&all,id);
@@ -167,7 +200,7 @@ static Path joint_proof(const Memory *m,const Facts *f,Card q,Id id,
 
 static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
                       bool *limited,unsigned level) {
-    int time=q.time<0?f->latest:q.time;
+    FactScope scope={q.time<0?f->latest:q.time,&q.place};
     Path best={0};
     if(level>=DEPTH || ++search->calls>4*NODES) {
         search->exhausted=true;
@@ -185,19 +218,20 @@ static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
         queued[i]=false;
         Node cur=nodes[i];
         if(best.n && cur.suffix.n+1>=best.n) continue;
-        if(functional_conflict(m,f,&cur.goal,time)) continue;
+        if(functional_conflict(m,f,&cur.goal,scope)) continue;
         Path path={0};
         unsigned budget=DEPTH-cur.suffix.n;
-        if(!number_proof(m,f,&cur.goal,time,&path)) {
+        if(!number_proof(m,f,&cur.goal,scope,&path)) {
             for(Id j=facts_first(f,&cur.goal);j;j=f->next[j]) {
                 const Card *c=memory_get(m,j);
-                if(!same_atom(c->claim,cur.goal) || !facts_active(f,m,j,time)) continue;
+                if(!same_atom(c->claim,cur.goal) || !facts_in_scope(f,m,j,scope)) continue;
                 if(cur.goal.kind==SAID && !same_atom(q.premise,c->premise)) continue;
                 path=(Path){.n=1,.ids={j}};
                 break;
             }
-            if(!path.n && cur.goal.kind==RELATION)
-                path=relation_path(m,f,&cur.goal,time,budget,limited);
+            if(!path.n && (cur.goal.kind==RELATION ||
+                           (cur.goal.kind==PROPERTY && *q.place.relation)))
+                path=relation_path(m,f,&cur.goal,scope,budget,limited);
         }
         if(path.too_long || path.n>budget) {
             *limited=true;
@@ -210,7 +244,8 @@ static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
         for(unsigned j=0;j<f->nrules && !search->exhausted;j++) {
             Id id=search->order[j];
             const Card *rule=memory_get(m,id);
-            bool joint=rule->source==CONDITION && rule->ref;
+            bool joint=rule->source==CONDITION &&
+                       (rule->ref || prospective(&rule->premise) || prospective(&rule->claim));
             Atom next;
             if(!reduce_goal(cur.goal,rule,joint,&next))continue;
             if(joint) {
@@ -245,6 +280,8 @@ Path reason(const Memory *m,const Facts *f,Card q,Profile p,bool *limited) {
     Search search={0};
     for(unsigned i=0;i<f->nrules;i++) {
         Id id=f->rules[i];
+        const Place *where=&memory_get(m,id)->place;
+        if(*where->relation && !same_place(where,&q.place))continue;
         unsigned j=i,score=evolve_priority(p,memory_get(m,id));
         while(j && evolve_priority(p,memory_get(m,search.order[j-1]))>score) {
             search.order[j]=search.order[j-1]; j--;

@@ -13,7 +13,7 @@ Result engine_ask_card(Engine *e,Card q) {
     Path yes=reason(&e->mem,&e->index,q,e->profile,&limited);
     r=critic_check(&e->mem,&e->index,q,e->profile,yes);
     r.limited|=limited || e->index.incomplete;
-    if(!r.proof.n) r.ignored=facts_ignored(&e->index,&e->mem,&q.claim);
+    if(!r.proof.n) r.ignored=facts_ignored(&e->index,&e->mem,&q);
     cache_put(&e->cache,e->mem.revision,q,r);
     return r;
 }
@@ -36,6 +36,7 @@ static void show_card(FILE *out,const Memory *m,Id id) {
         fputs(" ⇒ ",out);
     }
     show(out,c->claim);
+    if(*c->place.relation)fprintf(out," %s %s",c->place.relation,c->place.object);
     if(c->claim.kind==SAID) {
         fprintf(out,"[#%u ",c->ref);
         show(out,c->premise);
@@ -114,7 +115,8 @@ static void gaps(Diagnosis *d,Card q,unsigned level) {
     if(level>=DEPTH) { fprintf(out,"%*sПредел дерева\n",indent,""); return; }
     for(Id i=1;i<=m->count;i++) {
         const Card *rule=memory_get(m,i);
-        if(rule->source!=CONDITION || rule->missing || !same_atom(rule->claim,q.claim))continue;
+        if((*rule->place.relation && !same_place(&q.place,&rule->place)) ||
+           rule->source!=CONDITION || rule->missing || !same_atom(rule->claim,q.claim))continue;
         if(d->seen[i]) {
             fprintf(out,"%*s%s #%u\n",indent,"",d->active[i]?"Цикл через":"См.",i);
             continue;
@@ -125,10 +127,12 @@ static void gaps(Diagnosis *d,Card q,unsigned level) {
             show_card(out,m,i);
             fputc('\n',out);
         }
-        Card sub={.time=q.time,.claim=rule->premise};
+        Card sub={.place=q.place,.time=q.time,.claim=rule->premise};
         Id ref=rule->ref;
         for(;;) {
-            Result r=engine_ask_card(d->e,sub);
+            Card goal=sub;
+            goal.claim=premise_goal(sub.claim);
+            Result r=engine_ask_card(d->e,goal);
             if(d->verbose || r.answer!=1) {
                 if(d->verbose)fprintf(out,"%*s",indent+2,"");
                 if(r.answer==1)fputs("Доказано: ",out);
@@ -140,7 +144,7 @@ static void gaps(Diagnosis *d,Card q,unsigned level) {
             if(d->verbose) {
                 if(r.proof.n)tree(out,m,&r.proof,r.proof.n,indent+4);
                 if(r.counter.n)tree(out,m,&r.counter,r.counter.n,indent+4);
-                if(!r.proof.n)gaps(d,sub,level+1);
+                if(!r.proof.n)gaps(d,goal,level+1);
             }
             if(!ref)break;
             const Card *part=memory_get(m,ref);

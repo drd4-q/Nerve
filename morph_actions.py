@@ -1,0 +1,93 @@
+"""Canonical predicate keys for the Python dialog. No time or entity rewriting."""
+import re
+from functools import lru_cache
+
+
+def comparative(morph, word):
+    return next((p for p in morph.parse(word) if p.tag.POS=="COMP"), None)
+
+
+def person_name(parses):
+    """Among case-compatible names prefer a declension over a fixed homonym."""
+    names = (p for p in parses if p.is_known and "Name" in p.tag and
+             p.tag.number=="sing" and p.tag.case!="voct")
+    return max(names,key=lambda p:("Fixd" not in p.tag,p.score),default=None)
+
+
+class PredicateKeys:
+    def __init__(self, morph):
+        self.morph = morph
+
+    @lru_cache(maxsize=4096)
+    def base(self, word):
+        if not word.isalpha():
+            return word
+        parses = self.morph.parse(word)
+        # Short passive forms describe a state, not an actor doing the action.
+        passive = next((p for p in parses if p.is_known and p.tag.POS=="PRTS"),None)
+        if passive:
+            return "pass/"+passive.normal_form
+        if parses[0].tag.POS=="INFN":
+            return parses[0].normal_form
+        verb = next((p for p in parses if p.is_known and p.tag.POS=="VERB"
+                     and "indc" in p.tag),None)
+        # A prediction and a completed event are separate predicates.
+        if verb and verb.tag.tense=="futr":
+            return "fut/"+verb.normal_form
+        return verb.normal_form if verb else word
+
+    def action(self, token, kind):
+        head,*tail = token.split("/")
+        if head in ("cmp","pass","fut","when","upon"):
+            return token
+        comp = comparative(self.morph,head) if kind=="r" else None
+        if comp or (kind=="r" and head in ("более","менее")):
+            # The lexical item identifies the scale. Order flags come from
+            # one property, independently of the particular adjective.
+            if comp:
+                head = comp.normal_form
+            elif tail:
+                adjective = next((p for p in self.morph.parse(tail[0])
+                                  if p.tag.POS in ("ADJF","ADJS","ADVB")),None)
+                if adjective:
+                    tail[0] = adjective.normal_form
+            head = "cmp/"+head
+        else:
+            head = self.base(head)
+        if tail and len(tail[0])>1 and head not in ("cmp/более","cmp/менее"):
+            tail[0] = self.base(tail[0])
+        return "/".join([head]+tail)
+
+    def command(self, line):
+        """Apply the same keys to facts, questions and every atom of a rule."""
+        parts = line.split()
+        if not parts or parts[0] not in ("+","?"):
+            return line
+        i = 1
+        while i<len(parts) and (parts[i].startswith(("@","%","R:")) or parts[i] in ("U","if")):
+            i += 1
+        premise = parts[1:2]==["if"]
+        while i+2<len(parts):
+            kind = parts[i].lstrip("!")
+            # A numeric bound uses the exact operator name in nerve.properties.
+            numeric = (kind=="r" and i+3<len(parts) and
+                       re.fullmatch(r"[+-]?[0-9]+(?:[.,][0-9]+)?",parts[i+3].split(":")[0]))
+            if kind in ("p","r","s") and not numeric:
+                token = parts[i+2]
+                key = self.action(token,kind)
+                if premise and key.startswith("fut/"):
+                    # Only an affirmative, unqualified perfective event is
+                    # satisfied by its completed counterpart. A future fact
+                    # or the conclusion of a plan must not discharge it.
+                    completed = (not parts[i].startswith("!") and "/" not in token and
+                                 any(p.tag.tense=="futr" and p.tag.aspect=="perf"
+                                     for p in self.morph.parse(token)))
+                    key = ("upon/" if completed else "when/")+key[4:]
+                parts[i+2] = key
+            i += 4 if kind=="r" else 3
+            if i>=len(parts) or parts[i] not in ("&",">"):
+                break
+            if parts[i]==">":
+                premise = False
+            i += 1
+        return " ".join(parts)

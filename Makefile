@@ -15,3 +15,11 @@ test: nerve tests/unit
 	sh tests/dialog.sh
 clean:
 	$(RM) nerve tests/unit
+
+.PHONY: test-encoder
+test-encoder: nerve
+	"$(HOME)/ds/.venv/bin/python" -B tests/encoder_dialog.py
+	"$(HOME)/ds/.venv/bin/python" -B tests/guard.py
+	"$(HOME)/ds/.venv/bin/python" -B tests/places.py
+	"$(HOME)/ds/.venv/bin/python" -B tests/morphology.py
+	"$(HOME)/ds/.venv/bin/python" -B tests/conditions.py

@@ -16,8 +16,13 @@ typedef struct {
     char subject[WORD], action[WORD], value[WORD];
     bool neg;
 } Atom;
+typedef struct { char relation[WORD], object[WORD]; } Place;
+static inline bool same_place(const Place *a,const Place *b) {
+    return !strcmp(a->relation,b->relation) && !strcmp(a->object,b->object);
+}
 typedef struct {
     Atom claim, premise;
+    Place place; /* Both empty if unspecified. No implicit wildcard. */
     Source source;
     char speaker[WORD];
     int time; /* -1 timeless or relative order, otherwise minutes */

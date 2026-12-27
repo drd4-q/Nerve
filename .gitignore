@@ -2,3 +2,8 @@
 /tests/unit
 /nerve.profile
 /nerve.profile.tmp
+
+# Local interaction data and snapshots
+/dialog-corrections.jsonl
+/backup-before-and/
+/__pycache__/

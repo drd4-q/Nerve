@@ -9,7 +9,7 @@ bool cache_get(Cache *c,uint64_t revision,Card q,Result *out) {
     sync_revision(c,revision);
     for(unsigned i=0;i<c->used;i++) {
         Card k=c->items[i].query;
-        if(k.time==q.time && k.missing==q.missing && k.source==q.source &&
+        if(same_place(&k.place,&q.place) && k.time==q.time && k.missing==q.missing && k.source==q.source &&
            same_atom(k.claim,q.claim) && same_atom(k.premise,q.premise)) {
             *out=c->items[i].result;
             return true;

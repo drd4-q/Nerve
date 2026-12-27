@@ -34,16 +34,26 @@ void facts_build_with_properties(Facts *f,const Memory *m,const Properties *prop
         unsigned b=bucket(&c->claim);
         if(c->claim.kind==RELATION)
             f->relation[i]=relation_flags(properties,c->claim.action);
+        if(c->claim.kind==PROPERTY && *c->place.relation) {
+            char key[2*WORD];
+            snprintf(key,sizeof key,"%s:%s",c->claim.value,c->place.relation);
+            f->relation[i]=relation_flags(properties,key)&(TRANSITIVE|ASYMMETRIC);
+        }
         if(c->time>f->latest) f->latest=c->time;
         if(c->time>=0) f->stable[i]=state_stable(properties,&c->claim);
         f->next[i]=f->head[b];
         f->head[b]=i;
     }
 }
-Id facts_ignored(const Facts *f,const Memory *m,const Atom *a) {
+Id facts_ignored(const Facts *f,const Memory *m,const Card *q) {
+    const Atom *a=&q->claim;
     for(Id i=f->ignored[bucket(a)];i;i=f->next[i])
-        if(same_key(*a,memory_get(m,i)->claim)) return i;
+        if(same_place(&q->place,&memory_get(m,i)->place) && same_key(*a,memory_get(m,i)->claim)) return i;
     return 0;
+}
+bool facts_in_scope(const Facts *f,const Memory *m,Id id,FactScope scope) {
+    const Card *c=memory_get(m,id);
+    return c && same_place(&c->place,scope.place) && facts_active(f,m,id,scope.time);
 }
 bool facts_active(const Facts *f,const Memory *m,Id id,int time) {
     const Card *c=memory_get(m,id);
@@ -57,7 +67,7 @@ bool facts_active(const Facts *f,const Memory *m,Id id,int time) {
         if((f->relation[id]&FUNCTIONAL) || number) {
             for(Id j=1;j<=m->count;j++) {
                 const Card *d=memory_get(m,j);
-                if(d->time<=c->time || d->time>time || d->missing || d->source!=FACT ||
+                if(!same_place(&c->place,&d->place) || d->time<=c->time || d->time>time || d->missing || d->source!=FACT ||
                    d->claim.kind!=RELATION || d->claim.neg ||
                    strcmp(c->claim.subject,d->claim.subject)) continue;
                 if(!number) {
@@ -72,6 +82,7 @@ bool facts_active(const Facts *f,const Memory *m,Id id,int time) {
     }
     for(Id j=facts_first(f,&c->claim);j;j=f->next[j]) {
         const Card *d=memory_get(m,j);
+        if(!same_place(&c->place,&d->place)) continue;
         if(c->claim.kind==SAID && !same_atom(c->premise,d->premise)) continue;
         if(same_key(c->claim,d->claim) && d->time<=time && d->time>c->time) return false;
     }

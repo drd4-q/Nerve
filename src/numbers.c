@@ -94,7 +94,7 @@ static bool empty(const Interval *range,Path *proof) {
     return true;
 }
 
-bool number_proof(const Memory *m,const Facts *f,const Atom *goal,int time,Path *out) {
+bool number_proof(const Memory *m,const Facts *f,const Atom *goal,FactScope scope,Path *out) {
     if(goal->kind!=RELATION) return false;
     const NumberProperty *q=number_find(&f->numbers,goal->action);
     if(!q) return false;
@@ -104,7 +104,7 @@ bool number_proof(const Memory *m,const Facts *f,const Atom *goal,int time,Path 
     for(Id i=1;i<=m->count;i++) {
         const Atom *a=&memory_get(m,i)->claim;
         if(a->kind!=RELATION || strcmp(goal->subject,a->subject) ||
-           !facts_active(f,m,i,time)) continue;
+           !facts_in_scope(f,m,i,scope)) continue;
         const NumberProperty *p=number_find(&f->numbers,a->action);
         Decimal v;
         if(!p || strcmp(p->quantity,q->quantity) || !decimal(a->value,&v)) continue;

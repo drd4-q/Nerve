@@ -1,10 +1,19 @@
 #include "properties.h"
 
 unsigned relation_flags(const Properties *properties,const char *name) {
-    if(properties)
-        for(unsigned i=0;i<properties->nrelations;i++)
-            if(!strcmp(properties->relations[i].name,name)) return properties->relations[i].flags;
-    return 0;
+    if(!properties)return 0;
+    /* A qualified relation shares the ordering laws of its base. Equality
+       of edges still requires the entire key (including the event verb). */
+    const char *sep=strchr(name,'/');
+    unsigned inherited=0;
+    for(unsigned i=0;i<properties->nrelations;i++) {
+        const RelationProperty *r=&properties->relations[i];
+        if(!strcmp(r->name,name))return r->flags;
+        if(sep && sep[1] && strlen(r->name)==(size_t)(sep-name) &&
+           !strncmp(name,r->name,(size_t)(sep-name)))
+            inherited=r->flags & (TRANSITIVE|ASYMMETRIC);
+    }
+    return inherited;
 }
 
 bool composes(const Compositions *rules,const char *first,const char *second) {

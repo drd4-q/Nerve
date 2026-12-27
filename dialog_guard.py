@@ -1,0 +1,203 @@
+"""Semantic checks for the validated wire commands of one dialog turn."""
+from dataclasses import dataclass
+from functools import lru_cache
+import re
+from morph_actions import comparative, person_name
+
+PRONOUN = re.compile(r"(?<!\w)(я|ты|мы|вы|меня|мне|мной|мною|тебя|тебе|тобой|тобою|нас|нам|нами|вас|вам|вами|он[аои]?|его|него|е[её]|не[её]|ему|нему|ей|ней|ею|нею|н[её]м|ним|им|ими|ними|их|них)(?!\w)", re.I)
+TOKEN = re.compile(r"\d{1,2}:\d{2}|[+-]?\d+(?:[.,]\d+)?|[^\W\d_]+|[<>≤≥]=?")
+# These prepositions carry order, bounds or position even without a noun.
+RELATORS = frozenset(("до","после","перед","между","за","под","над","через",
+                      "около","возле","внутри","вне","среди","вдоль","вокруг","от","из",
+                      "когда","пока","спустя","уже","ещё","еще"))
+NEGATION = {"не","нет","без"}
+
+
+class IncompleteCard(ValueError):
+    """The proposed reading is not safe to commit or ask."""
+
+
+@dataclass(frozen=True)
+class Atom:
+    kind: str
+    neg: bool
+    subject: str
+    action: str
+    value: str
+    place: tuple = ()
+
+
+def fields(lines):
+    """Read only semantic slots, never gender labels or control characters.
+    The backend has already checked arity and syntax, including embedded atoms.
+    """
+    atoms, times, speakers = [], set(), []
+    for line in lines:
+        place = ()
+        words = iter(line.split()[1:])
+        for item in words:
+            if item.startswith("@"):
+                times.add(int(item[1:]))
+            elif item.startswith("%"):
+                place = tuple(item[1:].split(":"))
+            elif item.startswith("R:"):
+                speakers.append(item[2:])
+            elif item not in ("if","U","&",">"):
+                kind = item.lstrip("!")
+                subject = next(words).partition(":")[0]
+                action = next(words) if kind in ("r","s") else ""
+                value = "" if kind=="s" else next(words).partition(":")[0]
+                atoms.append(Atom(kind,item.startswith("!"),subject,action,value,place))
+    return atoms,times,speakers
+
+
+class CardGuard:
+    def __init__(self, morph):
+        self.morph = morph
+
+    @lru_cache(maxsize=4096)
+    def form(self, word):
+        if not word.isalpha():
+            return word.replace(",","."),None
+        parses = self.morph.parse(word.lower())
+        # Prefer declarative forms to homonymous imperatives in statements.
+        best = next((p for p in parses if "impr" not in p.tag),parses[0])
+        # Capitalization disambiguates a person's name from an inflected
+        # common noun, including when checking the proposed nominative.
+        if len(word)>1 and word.istitle() and best.tag.POS=="NOUN":
+            best = person_name(parses) or best
+        pos = best.tag.POS
+        word = word.lower()
+        if comparative(self.morph,word):
+            pos = "COMP"
+        # A comparative does not assert the positive degree.
+        lemma = word if pos=="COMP" or word in RELATORS else best.normal_form
+        if pos=="PRTS":
+            lemma = "pass/"+lemma
+        return lemma.replace("ё","е"), pos
+
+    @lru_cache(maxsize=4096)
+    def noun_lemmas(self, word):
+        # Equally likely noun parses can differ in lemma (e.g. в парке).
+        parses = self.morph.parse(word.lower())
+        if word.istitle() and self.form(word)!=self.form(word.lower()):
+            return {self.form(word)[0]}
+        return {p.normal_form.replace("ё","е") for p in parses
+                if p.tag.POS=="NOUN" and p.score==parses[0].score}
+
+    def keys(self, field):
+        return [self.form(w)[0] for w in TOKEN.findall(field)]
+
+    def check(self, text, lines, *, edited=False, replacements=()):
+        atoms,times,speakers = fields(lines)
+        original = TOKEN.findall(text)
+        tokens = [w.lower() for w in original]
+        source = [self.form(w)[0] for w in original]
+        covered = set()
+        predicates = set()
+        problems = []
+        for field in speakers:
+            covered.update(self.keys(field))
+        for a in atoms:
+            subject = self.keys(a.subject)
+            value = self.keys(a.value)
+            action = self.keys(a.action)
+            same = subject and subject==value
+            if not same and a.subject.isalpha() and a.value.isalpha():
+                same = self.noun_lemmas(a.subject) & self.noun_lemmas(a.value)
+            if same:
+                # A copied pointer is not evidence for a second argument.
+                repeated = len(subject)==1 and source.count(subject[0])>=2
+                if not (a.kind=="r" and repeated):
+                    problems.append(f"Совпали субъект и значение «{a.subject}» и «{a.value}».")
+            covered.update(subject+action+value)
+            if a.place:
+                relation,location = a.place
+                target = self.form(location.lower())[0]
+                if text and not any(
+                        self.form(w)[0]==relation and (source[i+1]==target or target in self.noun_lemmas(tokens[i+1]))
+                        for i,w in enumerate(tokens[:-1])):
+                    problems.append(f"Не совпадает место «{relation} {location}».")
+                for part in a.place:
+                    covered.update(self.keys(part))
+            predicates.update(action)
+            if a.kind=="p":
+                predicates.update(value)
+        if not text:
+            if problems:
+                raise IncompleteCard(" ".join(problems))
+            return
+        # Explicit lexical corrections change the target word in this draft.
+        for old,new in replacements:
+            if self.form(new)[0] in covered:
+                covered.add(self.form(old)[0])
+        lost = self.missing_words(lines,atoms,times,original,covered,predicates,edited)
+        if lost:
+            problems.insert(0,"Потеряно " + ", ".join("«"+s+"»" for s in dict.fromkeys(lost))+".")
+        if not edited and any(a.neg for a in atoms) and not (set(tokens) & (NEGATION | {"ни"})):
+            problems.append("В карточке появилось лишнее отрицание.")
+        if problems:
+            raise IncompleteCard(" ".join(dict.fromkeys(problems)))
+
+    def missing_words(self, lines, atoms, times, original, covered, predicates, edited):
+        tokens = [w.lower() for w in original]
+        forms = [self.form(w) for w in original]
+        negative = sum(a.neg for a in atoms)
+        negative_predicates = set()
+        for a in atoms:
+            words = self.keys(a.action or a.value)
+            if a.neg:
+                negative_predicates.update(words)
+            elif "не" in words:
+                # A named numeric bound may encode its own polarity.
+                negative += 1
+                negative_predicates.update(words)
+        has = any(a.kind=="h" for a in atoms)
+        group = any("+" in a.subject for a in atoms)
+        lost = []
+        for i,(word,(key,pos)) in enumerate(zip(tokens,forms)):
+            if ":" in word:
+                hours,minutes = map(int,word.split(":"))
+                if hours>=24 or minutes>=60 or hours*60+minutes not in times:
+                    lost.append(word)
+                continue
+            if word in NEGATION:
+                if not negative:
+                    lost.append(word)
+                    continue
+                negative -= 1
+                if word=="не" and i+1<len(forms):
+                    predicate,role = forms[i+1]
+                    if role in ("VERB","ADJS","ADJF","PRTS","COMP") and predicate not in negative_predicates:
+                        lost.append(word+" "+tokens[i+1])
+                continue
+            if word=="ни":
+                if not any(a.neg for a in atoms):
+                    lost.append(word)
+                continue
+            if word=="есть" and has and "у" in tokens:
+                continue
+            if word=="вместе" and group:
+                continue
+            if word in ("каждый","каждая","поодиночке") and len(atoms)>1 and not group:
+                continue
+            if word in ("сам","сама","один","одна") and lines[0].startswith("?") and not group:
+                if i==len(tokens)-1 or (i and i+1<len(tokens) and forms[i+1][1]=="VERB"):
+                    continue
+            if word in ("или","либо") or (word=="если" and not any(
+                    line.startswith(("+ if ","? if ")) for line in lines)):
+                lost.append(word)
+                continue
+            # A capital letter after a noun can distinguish two entities.
+            label = i and len(word)==1 and original[i].isupper() and forms[i-1][1]=="NOUN"
+            if not label and word not in RELATORS and pos in ("PREP","CONJ","PRCL","INTJ"):
+                continue
+            if edited and PRONOUN.fullmatch(word):
+                # Explicit user resolution is archived separately by Draft.save.
+                continue
+            # A verb accidentally copied as a class or participant is still lost.
+            if pos=="NOUN" and covered.intersection(self.noun_lemmas(original[i])):
+                continue
+            if key not in covered or (pos in ("VERB","PRTS","COMP") and key not in predicates):
+                lost.append(word)
+        return lost

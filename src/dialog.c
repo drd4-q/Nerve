@@ -12,7 +12,7 @@ typedef struct {
 typedef struct {
     Engine *e;
     FILE *out;
-    bool trace, waiting, has_last;
+    bool trace, wire, waiting, has_last;
     unsigned slot;
     Id last_id;
     Turn pending, last;
@@ -90,6 +90,15 @@ static bool parse_turn(Turn *t,char **w,int n) {
         if(!number(w[i++]+1,0,1439,&time))return false;
         c->time=(int)time;
     }
+    /* %relation:object follows optional @minutes and precedes the source. */
+    if(i<n && w[i][0]=='%') {
+        char *relation=w[i++]+1;
+        char *object=strchr(relation,':');
+        if(!object || strchr(object+1,':'))return false;
+        *object++=0;
+        if(!strcmp(relation,"_") || !strcmp(object,"_") ||
+           !word(c->place.relation,relation) || !word(c->place.object,object))return false;
+    }
     if(!t->ask && i<n) {
         if(!strcmp(w[i],"U")) { c->source=RUMOR; i++; }
         else if(!strncmp(w[i],"R:",2)) {
@@ -104,6 +113,20 @@ static bool parse_turn(Turn *t,char **w,int n) {
     else if(!strcmp(kind,"m"))a->kind=MEMBER;
     else if(!strcmp(kind,"h"))a->kind=HAS;
     else if(!strcmp(kind,"r"))a->kind=RELATION;
+    else if(!strcmp(kind,"s")) {
+        /* s speaker verb > embedded atom. The report itself is a separate card. */
+        if(c->source!=FACT || n-i<6 || n-i>7 || strcmp(w[i+2],">"))return false;
+        a->kind=SAID;
+        if(!field(t,SUBJECT,w[i]) || t->hole[SUBJECT] ||
+           !word(a->action,w[i+1]) || !word(c->speaker,a->subject))return false;
+        Turn content;
+        w[i+2]="+";
+        if(!parse_turn(&content,w+i+2,n-i-2) || content.card.source!=FACT ||
+           *content.card.place.relation || content.card.time!=-1 || content.card.claim.kind>RELATION ||
+           content.hole[SUBJECT] || content.hole[VALUE])return false;
+        c->premise=content.card.claim;
+        return true;
+    }
     else if(!strcmp(kind,"b"))a->kind=SUBSET;
     else if(!strcmp(kind,"x"))a->kind=EXCLUDES;
     else return false;
@@ -167,6 +190,8 @@ static Candidates find(const Dialog *d,unsigned k) {
         const Atom *a=&memory_get(m,i)->claim;
         for(unsigned j=0;j<2;j++) {
             const char *name=j?a->value:a->subject;
+            /* A marked possession is not its own owner. */
+            if(q->kind==HAS && !strcmp(name,k==SUBJECT?q->value:q->subject))continue;
             if(!wanted.gender && !*wanted.group) {
                 if(k!=j)continue;
                 if(k==VALUE && (a->kind!=q->kind || strcmp(a->action,q->action)))continue;
@@ -202,8 +227,29 @@ static void bind_slot(Dialog *d,unsigned k,const char *name) {
     d->pending.hole[k]=false;
     if(d->trace)fprintf(d->out,"= %s %s\n",k?"value":"subject",name);
 }
+/* Private line protocol: only return cards actually accepted by the C
+   parser, after reference resolution. Fields are whitespace-free tokens. */
+static void record(Dialog *d,Id id,const Card *c) {
+    if(!d->wire)return;
+    fprintf(d->out,"\037card\t%u\t%d\t%d\t%u\t%s",id,c->source,c->time,c->ref,c->speaker);
+    const Atom *atoms[]={&c->claim,&c->premise};
+    for(int i=0;i<2;i++) {
+        const Atom *a=atoms[i];
+        fprintf(d->out,"\t%d\t%d\t%s\t%s\t%s",a->kind,a->neg,a->subject,a->action,a->value);
+    }
+    fprintf(d->out,"\t%s\t%s\n",c->place.relation,c->place.object);
+}
 static void finish(Dialog *d,Turn t,Id edit) {
     Memory *m=&d->e->mem;
+    if(t.card.claim.kind==SAID) {
+        word(t.card.speaker,t.card.claim.subject);
+        t.card.ref=0;
+        const Card *prior=memory_get(m,edit?edit-1:m->count);
+        if(!t.ask && prior && prior->source==REPORT && prior->time==t.card.time &&
+               same_place(&prior->place,&t.card.place) &&
+           !strcmp(prior->speaker,t.card.speaker) && same_atom(prior->claim,t.card.premise))
+            t.card.ref=edit?edit-1:m->count;
+    }
     if(!known(d,&t,edit)) { fputs("Ошибка: несовместимые метки\n",d->out);return; }
     if(t.ask) {
         Result r=engine_ask_card(d->e,t.card);
@@ -224,6 +270,7 @@ static void finish(Dialog *d,Turn t,Id edit) {
     d->last=t;
     d->last_id=t.ask?0:(edit?edit:m->count);
     d->has_last=true;
+    record(d,d->last_id,&t.card);
 }
 static void resolve(Dialog *d) {
     Turn *t=&d->pending;
@@ -278,8 +325,12 @@ static bool correct(Dialog *d,Id id,const char *old,char *replacement) {
     bool subject=!strcmp(slot(&t,SUBJECT),old);
     bool value=!strcmp(slot(&t,VALUE),old);
     bool action=t.card.claim.kind==RELATION && !strcmp(t.card.claim.action,old);
-    if(subject+value+action!=1)return false;
-    if(action) {
+    bool place=*t.card.place.object && !strcmp(t.card.place.object,old);
+    if(subject+value+action+place!=1)return false;
+    if(place) {
+        if(!strcmp(replacement,"_") || strchr(replacement,':') ||
+           !word(t.card.place.object,replacement))return false;
+    } else if(action) {
         if(!strcmp(replacement,"_") || !word(t.card.claim.action,replacement))return false;
     } else {
         unsigned k=subject?SUBJECT:VALUE;
@@ -289,8 +340,8 @@ static bool correct(Dialog *d,Id id,const char *old,char *replacement) {
     return true;
 }
 /* + if p A x & p B y > p C z   (all conditions are required) */
-static bool add_rule(Dialog *d,char **w,int n) {
-    Atom atoms[CONDITIONS+1];
+typedef struct { Atom atoms[CONDITIONS+1]; unsigned count; } Rule;
+static bool parse_rule(Rule *r,char **w,int n) {
     unsigned count=0,cut=0;
     int start=2;
     for(int i=2;i<=n;i++) {
@@ -300,9 +351,9 @@ static bool add_rule(Dialog *d,char **w,int n) {
         char *part[5]={"+"};
         for(int j=0;j<len;j++)part[j+1]=w[start+j];
         Turn t;
-        if(!parse_turn(&t,part,len+1) || t.card.source!=FACT || t.card.time!=-1 ||
+        if(!parse_turn(&t,part,len+1) || t.card.source!=FACT || *t.card.place.relation || t.card.time!=-1 ||
            t.hole[SUBJECT] || t.hole[VALUE] || t.card.claim.kind>RELATION)return false;
-        atoms[count++]=t.card.claim;
+        r->atoms[count++]=t.card.claim;
         if(i<n && !strcmp(w[i],">")) {
             if(cut)return false;
             cut=count;
@@ -310,13 +361,69 @@ static bool add_rule(Dialog *d,char **w,int n) {
         start=i+1;
     }
     if(!cut || cut!=count-1)return false;
+    r->count=cut;
+    return true;
+}
+/* A question about an implication does not assert any of its premises.
+   Compare whole conjunctions, including polarity, in either sibling order. */
+static bool same_conditions(const Memory *m,const Card *c,const Rule *r) {
+    bool used[CONDITIONS]={false};
+    Atom part=c->premise;
+    Id ref=c->ref;
+    for(unsigned k=0;k<r->count;k++) {
+        unsigned i=0;
+        while(i<r->count && (used[i] || !same_atom(r->atoms[i],part)))i++;
+        if(i==r->count)return false;
+        used[i]=true;
+        if(!ref)return k+1==r->count;
+        const Card *next=memory_get(m,ref);
+        if(!next || next->source!=AND_PART || next->missing)return false;
+        part=next->claim;
+        ref=next->ref;
+    }
+    return false;
+}
+
+static void ask_rule(Dialog *d,const Rule *r) {
+    const Memory *m=&d->e->mem;
+    Card query={.source=CONDITION,.premise=r->atoms[0],.claim=r->atoms[r->count],.time=-1};
+    bool yes=false,no=false;
+    for(Id id=1;id<=m->count;id++) {
+        const Card *c=memory_get(m,id);
+        if(c->source!=CONDITION || c->missing || c->time!=-1 || *c->place.relation ||
+           !same_key(c->claim,query.claim) || !same_conditions(m,c,r))continue;
+        if(c->claim.neg==query.claim.neg)yes=true;
+        else no=true;
+    }
+    fputs(yes==no?"неизвестно\n":yes?"да\n":"нет\n",d->out);
+    record(d,0,&query);
+}
+
+static bool handle_rule(Dialog *d,char **w,int n) {
+    Rule r;
+    if(!parse_rule(&r,w,n))return false;
+    if(!strcmp(*w,"?")) {
+        ask_rule(d,&r);
+        return true;
+    }
     Memory *m=&d->e->mem;
-    Id id=memory_add_rule(m,atoms,cut,atoms[cut]);
+    Id id=memory_add_rule(m,r.atoms,r.count,r.atoms[r.count]);
     if(!id) { fputs("Память заполнена\n",d->out);return true; }
-    memset(d->tags[id-cut],0,cut*sizeof d->tags[0]);
+    memset(d->tags[id-r.count],0,r.count*sizeof d->tags[0]);
     fprintf(d->out,"#%u\n",id);
     d->has_last=false;
+    record(d,id,memory_get(m,id));
     return true;
+}
+/* Parse only. A preview must not ask a question, change memory or bind slots. */
+static bool valid_draft(char **w,int n) {
+    if(!n || n>=WORDS || (strcmp(*w,"+") && strcmp(*w,"?")))return false;
+    if(n>1 && !strcmp(w[1],"if")) {
+        Rule r;
+        return parse_rule(&r,w,n);
+    }
+    Turn t;
+    return parse_turn(&t,w,n);
 }
 static void trim_end(char *s,char mark) {
     size_t n=strlen(s);
@@ -355,34 +462,56 @@ static bool command(Dialog *d,char **w,int n) {
         return true;
     }
     if(old)return correct(d,(Id)id,old,name);
-    if(n>2 && !strcmp(*w,"+") && !strcmp(w[1],"if"))return add_rule(d,w,n);
     if(strcmp(*w,"+") && strcmp(*w,"?"))return false;
+    if(n>2 && !strcmp(w[1],"if"))return handle_rule(d,w,n);
     Turn t;
     if(!parse_turn(&t,w,n))return false;
     d->pending=t;
     resolve(d);
     return true;
 }
-int dialog_run(Engine *engine,FILE *in,FILE *out,bool trace) {
-    Dialog d={.e=engine,.out=out,.trace=trace};
+int dialog_run(Engine *engine,FILE *in,FILE *out,bool trace,bool wire) {
+    Dialog d={.e=engine,.out=out,.trace=trace,.wire=wire};
+    /* A multi-card utterance must either enter memory in full or not at all. */
+    Dialog *saved=NULL;
+    Engine *snapshot=NULL;
     memory_clear(&engine->mem);
-    char line[2048];
+    char line[2048+sizeof("/check ")];
     while(fgets(line,sizeof line,in)) {
         if(!strchr(line,'\n') && !feof(in)) {
             int ch;
             while((ch=fgetc(in))!='\n' && ch!=EOF) {}
             fputs("Ошибка: длинная строка\n",out);
         } else {
+            bool preview=wire && !strncmp(line,"/check ",7);
+            char *input=line+(preview?7:0);
             char *w[WORDS];
             int n=0;
-            for(char *s=strtok(line," \t\r\n");s && n<WORDS;s=strtok(NULL," \t\r\n"))
+            if(strlen(input)>=2048)n=WORDS;
+            for(char *s=strtok(input," \t\r\n");s && n<WORDS;s=strtok(NULL," \t\r\n"))
                 w[n++]=s;
-            if(!n)continue;
-            if(n==1 && !strcmp(*w,"/quit"))break;
-            if(n==WORDS || !command(&d,w,n))fputs("Ошибка: проверьте реплику\n",out);
+            if(preview) {
+                fputs(valid_draft(w,n)?"OK\n":"INVALID\n",out);
+            } else if(!n)continue;
+            else if(n==1 && !strcmp(*w,"/quit"))break;
+            else if(wire && n==1 && !strcmp(*w,"/begin") && !saved && !d.waiting) {
+                saved=malloc(sizeof *saved);
+                snapshot=malloc(sizeof *snapshot);
+                if(!saved || !snapshot) { free(saved); free(snapshot); return 2; }
+                *saved=d;
+                *snapshot=*engine;
+            } else if(wire && n==1 && saved &&
+                      (!strcmp(*w,"/rollback") || !strcmp(*w,"/commit"))) {
+                if(!strcmp(*w,"/rollback")) { *engine=*snapshot; d=*saved; }
+                free(saved); free(snapshot);
+                saved=NULL; snapshot=NULL;
+            } else if(n==WORDS || !command(&d,w,n))fputs("Ошибка: проверьте реплику\n",out);
         }
         if(trace)fputc('\n',out);
-        if(fflush(out))return 2;
+        if(wire)fprintf(out,"\037end\t%d\n",d.waiting);
+        if(fflush(out))break;
     }
-    return ferror(in)?2:0;
+    if(snapshot)*engine=*snapshot;
+    free(saved); free(snapshot);
+    return ferror(in) || ferror(out)?2:0;
 }
