@@ -9,6 +9,7 @@ typedef struct {
     Card card;
     Tag tags[SLOTS_PER_CARD];
     Target target;
+    int asof;
     bool ask, hole[SLOTS_PER_CARD];
 } Turn;
 typedef struct {
@@ -95,6 +96,11 @@ static bool parse_turn(Turn *t,char **w,int n) {
     Card *c=&t->card;
     Atom *a=&c->claim;
     int i=1;
+    if(t->ask && i<n && !strncmp(w[i],"asof/",5)) {
+        Moment today;
+        if(!moment_read(w[i++]+5,&today) || !today.date || today.part)return false;
+        t->asof=today.date;
+    }
     if(i<n && w[i][0]=='@') {
         if(!moment_read(w[i++]+1,&a->when))return false;
     }
@@ -229,8 +235,8 @@ static Candidates find(const Dialog *d,unsigned k) {
             const char *name=(!wanted.gender && !*wanted.group && j==VALUE)
                              ?a->value:mention(c,j);
             if(!*name)continue;
-            if(k==SITE && (!strcmp(name,q->subject) || !strcmp(name,q->value) ||
-               !strcmp(name,"я") || !strcmp(name,"ты") ||
+            if(k==SITE && (!strcmp(name,q->subject) || !strcmp(name,q->value)))continue;
+            if(wanted.gender && (!strcmp(name,"я") || !strcmp(name,"ты") ||
                !strcmp(name,"мы") || !strcmp(name,"вы")))continue;
             /* A marked possession is not its own owner. */
             if(q->kind==HAS && !strcmp(name,k==SUBJECT?q->value:q->subject))continue;
@@ -361,6 +367,75 @@ static void open_answer(Dialog *d,const Turn *t) {
         fputc('\n',d->out);
     }
 }
+/* A dated observation can qualify an answer in dialog, never a premise.
+   Unknown order (including conflicting observations on the same day)
+   does not establish that a result still holds. */
+static bool later(Moment a,Moment b) {
+    if(!a.date || !b.date)return false;
+    if(a.date!=b.date)return a.date>b.date;
+    if(a.minute && b.minute)return a.minute>b.minute;
+    /* Night straddles midnight. */
+    return a.part && b.part && a.part<4 && b.part<4 && a.part>b.part;
+}
+
+static bool dated_result(Dialog *d,const Turn *t,Result r) {
+    const Atom *goal=&t->card.claim;
+    if(!d->wire || !t->asof || goal->kind!=PROPERTY || goal->neg ||
+       strncmp(goal->value,"pass/",5) || dated(goal->when) || *t->card.place.relation ||
+       r.limited || r.answer<0 || r.counter.n)return false;
+    const Properties *p=&d->e->properties;
+    const char *action=goal->value+5;
+    unsigned first=0;
+    while(first<p->nresults && strcmp(p->results[first].action,action))first++;
+    if(first==p->nresults)return false;
+
+    const Memory *m=&d->e->mem;
+    Id best=0;
+    Moment at={0};
+    for(Id i=1;i<=m->count;i++) {
+        const Card *c=memory_get(m,i);
+        const Atom *a=&c->claim;
+        if(c->source!=FACT || c->missing || a->neg || !a->when.date ||
+           a->when.date>t->asof || (best && !later(a->when,at)))continue;
+        if(!passive_match(goal,a) && !(a->kind==PROPERTY &&
+           !strcmp(a->subject,goal->subject) && !strcmp(a->value,goal->value)))continue;
+        /* Check the precise occurrence, including contradictions and place. */
+        Card q=t->card;
+        q.claim.when=a->when;
+        q.place=c->place;
+        Result proof=engine_ask_card(d->e,q);
+        if(proof.limited || proof.answer!=1)continue;
+        best=i;
+        at=a->when;
+    }
+    if(!best && !r.answer)return false;
+    for(Id i=1;i<=m->count;i++) {
+        const Card *c=memory_get(m,i);
+        const Atom *a=&c->claim;
+        if(c->source!=FACT || c->missing || a->when.date>t->asof || later(at,a->when))continue;
+        const char *key;
+        if(a->kind==RELATION && !strcmp(a->value,goal->subject)) {
+            key=a->action;
+        } else if(a->kind==PROPERTY && !strcmp(a->subject,goal->subject)) {
+            key=!strncmp(a->value,"pass/",5)?a->value+5:a->value;
+        } else continue;
+        bool cancel=a->neg && !strcmp(key,action);
+        for(unsigned j=first;!a->neg && j<p->nresults;j++)
+            if(!strcmp(action,p->results[j].action) && !strcmp(key,p->results[j].cancel))
+                cancel=true;
+        if(cancel) {
+            fputs("неизвестно\n",d->out);
+            return true;
+        }
+    }
+    if(!best || r.answer)return false;
+    char when[64];
+    moment_write(when,at);
+    fprintf(d->out,"\037answers\tasof\t%u\t%s\n",best,when);
+    if(d->trace)fprintf(d->out,"Основание #%u\n",best);
+    return true;
+}
+
 static void finish(Dialog *d,Turn t,Id edit) {
     Memory *m=&d->e->mem;
     if(t.card.claim.kind==SAID) {
@@ -377,8 +452,10 @@ static void finish(Dialog *d,Turn t,Id edit) {
         open_answer(d,&t);
     } else if(t.ask) {
         Result r=engine_ask_card(d->e,t.card);
-        fprintf(d->out,"%s\n",label(r.answer));
-        explain_rules(d->out,d->e,t.card,r,d->trace);
+        if(!dated_result(d,&t,r)) {
+            fprintf(d->out,"%s\n",label(r.answer));
+            explain_rules(d->out,d->e,t.card,r,d->trace);
+        }
     } else {
         Id id=edit;
         if(id) {

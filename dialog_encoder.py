@@ -343,6 +343,10 @@ class Encoder:
             left,right = words[:pos-int(neg)],words[pos+1:]
             if question and len(left)>1 and left[-1] in ("один","одна","сам","сама"):
                 left = left[:-1]
+            if (len(left)==2 and not right and PRONOUN.fullmatch(left[-1])
+                    and self.noun_list(left[-1:],"accs") and self.noun_list(left[:1],"nomn")
+                    and any("tran" in v.tag for v in verbs)):
+                left,right = left[:1],left[-1:]
             if left:
                 splits = [(self.noun_list(left,"nomn"),right)]
                 if question or not splits[0][0]:
@@ -493,6 +497,7 @@ class Encoder:
         question = text.endswith("?") or bool(not text.endswith(".") and
             re.match(r"(?:а\s+)?(?:что|кто|где|когда)\b",parts[0][0].strip().lower()))
         lines,joint = [],[]
+        main = None
         for raw,when in parts:
             clause = raw.strip(" .!?,")+("?" if question else ".")
             # An omitted predicate in a parallel clause may be copied only
@@ -506,9 +511,11 @@ class Encoder:
             draft = self.draft(clause,previous)
             if not draft.lines or (len(parts)>1 and draft.joint):
                 raise IncompleteCard(f"Уточните событие «{raw}».")
+            if len(parts)==1:
+                main = draft.main_event
             lines.extend(timing.stamp(draft.lines,when))
             joint.extend(timing.stamp(draft.joint,when))
-        return Draft(text,previous,lines,joint=joint)
+        return Draft(text,previous,lines,joint=joint,main_event=main)
 
     def draft(self, text, previous):
         # The pointer must not copy a name or a predicate from a previous
@@ -521,7 +528,7 @@ class Encoder:
             return dated
         pair = dialog_events.gerund(self,text,Reading([],actors=["_"]))
         if pair:
-            return Draft(text,previous,pair)
+            return Draft(text,previous,pair,main_event=0)
         opened = dialog_open.parse(self,text)
         if opened:
             return Draft(text,previous if PRONOUN.search(text) else "",opened)
@@ -666,6 +673,11 @@ class Backend:
             self.saved_state = None
         if line.startswith(("+ ","? ")):
             line = self.keys.command(line)
+            # Only a bare present-state question may request dated evidence.
+            # Use the conversation date, even when the host clock differs.
+            if (re.fullmatch(r"\? p \S+ pass/\S+",line)
+                    and "/" not in original.split()[-1]):
+                line = "? asof/"+timing.TODAY.isoformat()+"/-/- "+line[2:]
             if re.fullmatch(r"\? когда r \S+ (?:сделать|делать) это",line):
                 fields = line.split()
                 fields[-2] = "event/"+str(self.event)
@@ -736,6 +748,7 @@ class Draft:
     links: list = field(default_factory=list)
     ambiguous: timing.AmbiguousHour = None
     quiet: bool = False
+    main_event: int | None = None
 
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
@@ -843,6 +856,8 @@ class Draft:
         else:
             lines = [x.strip() for x in line.split(";")]
         self.preview(backend, [tag_fields(x, encoder) for x in lines], edited=True, replacements=replacements)
+        if not replacements:
+            self.main_event = None
 
     def lexical_cards(self, cards):
         """Undo dialogue resolution only in the feedback copy of simple atoms."""
@@ -946,9 +961,18 @@ class Session:
         self.history = {}
         self.previous = ""
 
-    def mark_gap(self):
+    def mark_gap(self, text=""):
         self.gap = True
-        self.backend.event = 0
+        # An unanswered question cannot supersede a confirmed event. Keep
+        # the independent clarification guard for third-person pronouns.
+        draft = self.resolving or self.draft
+        if draft and draft.lines:
+            question = draft.lines[0].startswith("? ")
+        else:
+            text = draft.text if draft else text
+            question = text.endswith("?") or text.startswith("? ")
+        if not question:
+            self.backend.event = 0
 
     def check_gap(self, commands, manual=False):
         if not self.gap:
@@ -1235,19 +1259,19 @@ class Session:
             self.reject(error)
             return
         except SeparateGroups:
-            self.mark_gap()
+            self.mark_gap(line)
             print("Разделите действия двух групп на две фразы.")
             return
         except TooManyCards as error:
-            self.mark_gap()
+            self.mark_gap(line)
             print("Слишком много действий. Разделите фразу.")
             return
         except ValueError:
-            self.mark_gap()
+            self.mark_gap(line)
             print(UNSUPPORTED)
             return
         except (IndexError, AssertionError, RuntimeError) as error:
-            self.mark_gap()
+            self.mark_gap(line)
             print(UNSUPPORTED)
             return
         # A question changes nothing in memory, so it needs no approval.

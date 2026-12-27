@@ -9,6 +9,22 @@ def form(morph, word, pos, *grams):
 
 
 def passive(encoder, words, question):
+    # Past transitive plural without a named subject, with an unambiguous
+    # singular patient. Do not turn the patient into the actor.
+    if len(words) in (2,3):
+        for i,w in enumerate(words):
+            verb = form(encoder.morph,w,"VERB","indc","perf","tran","past","plur")
+            if not verb:
+                continue
+            neg = i>0 and words[i-1]=="не"
+            rest = words[:i-int(neg)]+words[i+1:]
+            if len(rest)!=1 or not form(encoder.morph,rest[0],"NOUN","sing","accs"):
+                continue
+            if form(encoder.morph,rest[0],"NOUN","plur","nomn"):
+                continue
+            obj = encoder.noun_list(rest,"accs")
+            if obj:
+                return f"{'?' if question else '+'} {'!' if neg else ''}p {obj[0]} impers/{w}"
     # Keep both surfaces for coverage. Canonicalization drops only a past copula.
     if len(words) not in (3,4):
         return None
@@ -136,6 +152,13 @@ def gerund(encoder,text,missing_actor):
 
 def focus(draft,morph):
     """Keep only a confirmed main event. Questions never become antecedents."""
+    # The gerund parser explicitly identifies the main clause. Bind its
+    # index to the ID actually committed, after all references are resolved.
+    if draft.main_event is not None:
+        idx,card = draft.applied[draft.main_event]
+        a = card["claim"]
+        return idx if (card["source"]=="FACT" and not a["neg"]
+                       and a["kind"] in ("PROPERTY","RELATION")) else 0
     events = []
     for line,(idx,card) in zip(draft.lines,draft.applied):
         atom = card["claim"]

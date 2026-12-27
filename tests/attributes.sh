@@ -71,7 +71,10 @@ check 'В 5 ключ хранится шкаф. В 6 шкаф часть скл�
 check 'В 5 ключ хранится шкаф. В 5 шкаф часть склад.' 'В 5 ключ хранится склад?' да
 check 'Тим подчинён Ян. Ян куратор Ира. Ян куратор Макс.' 'Тим подчинён Ира?' неизвестно
 check "$pair Если ключ хранится склад, то поиск завершён." 'Поиск завершён?' да
-for config in 'composition один' 'composition один два три' \
+for config in 'result_until включить' 'result_until включить включить' \
+    'result_until включить выключить лишнее' \
+    'result_until включить выключить\nresult_until включить выключить' \
+    'composition один' 'composition один два три' \
     'composition один два\ncomposition один два' 'relation один functional functional' \
     'number вес кг =\ncomposition один вес' 'composition вес один\nnumber вес кг ='; do
     printf '%b\n' "$config" > nerve.properties

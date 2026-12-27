@@ -45,6 +45,8 @@ class PredicateKeys:
 
     def action(self, token, kind):
         head,*tail = token.split("/")
+        if head=="impers" and kind=="p" and len(tail)==1:
+            return "pass/"+self.base(tail[0])
         if head=="grnd" and len(tail)==1:
             return next((p.normal_form for p in self.morph.parse(tail[0])
                          if p.is_known and p.tag.POS=="GRND"),token)

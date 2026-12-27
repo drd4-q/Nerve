@@ -44,7 +44,7 @@ def parse(encoder, text):
     if len(markers)!=1 or not re.fullmatch(r"[а-яёa-z0-9\s]+",body):
         raise IncompleteCard("Спросите об одном поле одного события.")
     target = markers[0]
-    words = body.split()
+    words = asked.split()
     if target!="кто":
         words.remove(target)
     if target=="когда" and (event:=dialog_events.reference(encoder,words)):
@@ -116,7 +116,12 @@ def render(line,morph,calendar):
     _,target,*items = line.rstrip("\n").split("\t")
     answers = []
     for idx,value in zip(items[::2],items[1::2],strict=True):
-        if target=="где":
+        if target=="asof":
+            day = timing.from_token("@"+value).day
+            delta = (timing.date.fromisoformat(day)-timing.TODAY).days
+            label = next((k for k,v in timing.DAYS.items() if v==delta),day)
+            answers.append(f"да (по факту за {label})")
+        elif target=="где":
             answers.append(place(value,morph))
         elif target=="когда":
             answers.append(moment(value,calendar.get(int(idx),{})))

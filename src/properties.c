@@ -101,6 +101,18 @@ bool properties_read(Properties *out, FILE *file) {
         const char *ws=" \t\r\n";
         char *type=strtok(line,ws);
         if(!type) continue;
+        if(!strcmp(type,"result_until")) {
+            char *action=strtok(NULL,ws),*cancel=strtok(NULL,ws);
+            if(!action || !cancel || strtok(NULL,ws) || strlen(action)>=WORD ||
+               strlen(cancel)>=WORD || !strcmp(action,cancel) || parsed.nresults==LIMIT)return false;
+            for(unsigned i=0;i<parsed.nresults;i++)
+                if(!strcmp(action,parsed.results[i].action) &&
+                   !strcmp(cancel,parsed.results[i].cancel))return false;
+            ResultUntil *rule=&parsed.results[parsed.nresults++];
+            strcpy(rule->action,action);
+            strcpy(rule->cancel,cancel);
+            continue;
+        }
         if(!strcmp(type,"clock_order")) {
             char *before=strtok(NULL,ws),*after=strtok(NULL,ws);
             if(*parsed.clock.before || !before || !after || strtok(NULL,ws) ||

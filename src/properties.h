@@ -35,6 +35,7 @@ typedef struct {
 } Compositions;
 
 bool composes(const Compositions *rules,const char *first,const char *second);
+typedef struct { char action[WORD],cancel[WORD]; } ResultUntil;
 typedef struct { char before[WORD],after[WORD]; } ClockOrder;
 typedef struct {
     ClockOrder clock;
@@ -43,6 +44,8 @@ typedef struct {
     RelationProperty relations[LIMIT];
     unsigned nrelations;
     StateProperty states[LIMIT];
+    ResultUntil results[LIMIT];
+    unsigned nresults;
     unsigned count;
 } Properties;
 
