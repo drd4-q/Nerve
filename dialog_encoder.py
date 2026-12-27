@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import dialog_time as timing
 from dialog_conditions import bind_rule, compile_rule
 from morph_actions import PredicateKeys, comparative, person_name
 from dialog_guard import CardGuard, IncompleteCard, PRONOUN
@@ -473,12 +474,38 @@ class Encoder:
                 card["speaker"] = speaker
         return result
 
+    def dated_draft(self, text, previous):
+        parts = [timing.extract(t,self.morph) for t in timing.segments(text)]
+        if not any(when for _,when in parts):
+            return None
+        question = text.endswith("?")
+        lines,joint = [],[]
+        for raw,when in parts:
+            clause = raw.strip(" .!?")+("?" if question else ".")
+            # An omitted predicate in a parallel clause may be copied only
+            # from a single positive unary event. Never copy its time.
+            actors = self.noun_list(raw.strip(" .!?").lower().split(),"nomn") if lines else []
+            prior = lines[0].split() if len(lines)==1 else []
+            if actors and len(actors)==1 and prior[-3:-2]==["p"] and len(prior) in (4,5):
+                verb = next((p for p in self.morph.parse(prior[-1]) if p.tag.POS=="VERB"),None)
+                if verb and (len(prior)==4 or prior[1].startswith("@")):
+                    clause = raw.strip(" .!?")+" "+self.predicate(verb,actors[0])+("?" if question else ".")
+            draft = self.draft(clause,previous)
+            if not draft.lines or (len(parts)>1 and draft.joint):
+                raise IncompleteCard(f"Уточните событие «{raw}».")
+            lines.extend(timing.stamp(draft.lines,when))
+            joint.extend(timing.stamp(draft.joint,when))
+        return Draft(text,previous,lines,joint=joint)
+
     def draft(self, text, previous):
         # The pointer must not copy a name or a predicate from a previous
         # sentence. Resolve open slots against the full C dialogue instead.
         rule = self.conditional(text)
         if rule:
             return rule
+        dated = self.dated_draft(text,previous)
+        if dated:
+            return dated
         row = dict(text=text, previous="")
         self.tokens(row)
         pronouns = PRONOUN.findall(text.lower())
@@ -524,6 +551,13 @@ def unpack(parts):
                 claim=atom(5), premise=atom(10), missing=0)
     if parts[15]:
         card["place"] = dict(relation=parts[15].lower(),object=parts[16].lower())
+    for i,key in ((17,"when"),(18,"premise_when")):
+        if len(parts)>i and parts[i]:
+            moment = timing.from_token("@"+parts[i])
+            card[key] = moment.fields()
+            if key=="when" and moment.clock!="-":
+                h,m = map(int,moment.clock.split(":"))
+                card["time"] = 60*h+m
     return int(parts[0]),card
 
 
@@ -565,13 +599,14 @@ class Backend:
         for atom,key in zip(re.split(r" [&>] "," ".join(line.split()[2:])),
                             re.split(r" [&>] ",self.keys.command(line)[5:])):
             fields = atom.split()
-            fields[1] = fields[1].partition(":")[0]
-            if fields[0].lstrip("!") in ("r","h"):
+            i = int(fields[0].startswith("@"))
+            fields[i+1] = fields[i+1].partition(":")[0]
+            if fields[i].lstrip("!") in ("r","h"):
                 fields[-1] = fields[-1].partition(":")[0]
             phrase = " ".join(fields)
             canonical = key.split()
-            canonical[1] = fields[1]
-            if fields[0].lstrip("!") in ("r","h"):
+            canonical[i+1] = fields[i+1]
+            if fields[i].lstrip("!") in ("r","h"):
                 canonical[-1] = fields[-1]
             self.rule_phrases[" ".join(canonical)] = phrase
 
@@ -583,7 +618,8 @@ class Backend:
         row = re.match(r"^\s*#([0-9]+) ",message)
         if row:
             forms = self.surface.get(int(row[1]),{})
-            return re.sub(r"\S+",lambda m: forms.get(m[0],m[0]),message)
+            words = {key:iter(values) for key,values in forms.items()}
+            return re.sub(r"\S+",lambda m: next(words[m[0]],m[0]) if m[0] in words else m[0],message)
         return message
 
     def send(self, line):
@@ -616,8 +652,10 @@ class Backend:
                     self.last_claim = card["claim"]
                     if idx:
                         self.claims[idx] = self.last_claim
-                        forms = {key:word for key,word in zip(line.split(),original.split())
-                                 if key!=word}
+                        forms = {}
+                        for key,word in zip(line.split(),original.split()):
+                            if key!=word:
+                                forms.setdefault(key,[]).append(word)
                         if original.startswith("! "):
                             forms = {**self.surface.get(idx,{}),**forms}
                         self.surface[idx] = forms
@@ -664,13 +702,19 @@ class Draft:
     clarification: str = ""
     bound: list = field(default_factory=list)
     links: list = field(default_factory=list)
+    ambiguous: timing.AmbiguousHour = None
 
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
         self.blocked = True
         if isinstance(message, IncompleteCard):
+            if isinstance(message,timing.AmbiguousHour):
+                self.ambiguous = message
             self.clarification = str(message)
             print(self.clarification)
+            if self.ambiguous:
+                print("Укажите часть дня или точное время. Для отмены ответьте «нет».")
+                return
             print("Уточните формулировку. Как записать эту фразу целиком?")
             print("Введите её заново, исправьте карточки или ответьте «нет».")
             return
@@ -692,6 +736,7 @@ class Draft:
         if not self.guard:
             backend.validate(lines)
         self.clarification = ""
+        self.ambiguous = None
         if edited:
             self.joint = []
         self.lines = lines
@@ -795,6 +840,9 @@ class Draft:
             # Explicit replacements of pronouns are dialogue annotations.
             target = FEEDBACK.with_suffix(".context.jsonl")
             row["format"] = "dialog-context"
+        elif any("when" in c or "premise_when" in c for c in cards):
+            target = FEEDBACK.with_suffix(".time.jsonl")
+            row["format"] = "dialog-time"
         elif any("place" in c for c in cards):
             # The frozen network has no place head. Preserve its full target.
             target = FEEDBACK.with_suffix(".places.jsonl")
@@ -999,6 +1047,13 @@ class Session:
             elif self.draft.clarification and not correction and not line.startswith(("+","?","!","/")):
                 # A clarification is a fresh utterance. The rejected reading
                 # has never touched dialogue memory or the correction journal.
+                if self.draft.ambiguous:
+                    replacement = self.draft.ambiguous.clarify(self.draft.text,line)
+                    if replacement:
+                        line = replacement
+                    elif len(line.split())<=2:
+                        self.draft.error(self.draft.ambiguous)
+                        return
                 self.draft = None
                 self.handle(line)
             else:

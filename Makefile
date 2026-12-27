@@ -23,3 +23,4 @@ test-encoder: nerve
 	"$(HOME)/ds/.venv/bin/python" -B tests/places.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/morphology.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/conditions.py
+	"$(HOME)/ds/.venv/bin/python" -B tests/time_dialog.py

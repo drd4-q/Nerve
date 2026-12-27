@@ -101,6 +101,14 @@ bool properties_read(Properties *out, FILE *file) {
         const char *ws=" \t\r\n";
         char *type=strtok(line,ws);
         if(!type) continue;
+        if(!strcmp(type,"clock_order")) {
+            char *before=strtok(NULL,ws),*after=strtok(NULL,ws);
+            if(*parsed.clock.before || !before || !after || strtok(NULL,ws) ||
+               strlen(before)>=WORD || strlen(after)>=WORD || !strcmp(before,after))return false;
+            strcpy(parsed.clock.before,before);
+            strcpy(parsed.clock.after,after);
+            continue;
+        }
         if(!strcmp(type,"composition")) {
             if(!read_composition(&parsed,ws)) return false;
             continue;

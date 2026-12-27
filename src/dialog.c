@@ -86,9 +86,7 @@ static bool parse_turn(Turn *t,char **w,int n) {
     Atom *a=&c->claim;
     int i=1;
     if(i<n && w[i][0]=='@') {
-        long time;
-        if(!number(w[i++]+1,0,1439,&time))return false;
-        c->time=(int)time;
+        if(!moment_read(w[i++]+1,&a->when))return false;
     }
     /* %relation:object follows optional @minutes and precedes the source. */
     if(i<n && w[i][0]=='%') {
@@ -122,7 +120,7 @@ static bool parse_turn(Turn *t,char **w,int n) {
         Turn content;
         w[i+2]="+";
         if(!parse_turn(&content,w+i+2,n-i-2) || content.card.source!=FACT ||
-           *content.card.place.relation || content.card.time!=-1 || content.card.claim.kind>RELATION ||
+           *content.card.place.relation || dated(content.card.claim.when) || content.card.time!=-1 || content.card.claim.kind>RELATION ||
            content.hole[SUBJECT] || content.hole[VALUE])return false;
         c->premise=content.card.claim;
         return true;
@@ -237,7 +235,10 @@ static void record(Dialog *d,Id id,const Card *c) {
         const Atom *a=atoms[i];
         fprintf(d->out,"\t%d\t%d\t%s\t%s\t%s",a->kind,a->neg,a->subject,a->action,a->value);
     }
-    fprintf(d->out,"\t%s\t%s\n",c->place.relation,c->place.object);
+    char when[64],premise[64];
+    moment_write(when,c->claim.when);
+    moment_write(premise,c->premise.when);
+    fprintf(d->out,"\t%s\t%s\t%s\t%s\n",c->place.relation,c->place.object,when,premise);
 }
 static void finish(Dialog *d,Turn t,Id edit) {
     Memory *m=&d->e->mem;
@@ -245,7 +246,7 @@ static void finish(Dialog *d,Turn t,Id edit) {
         word(t.card.speaker,t.card.claim.subject);
         t.card.ref=0;
         const Card *prior=memory_get(m,edit?edit-1:m->count);
-        if(!t.ask && prior && prior->source==REPORT && prior->time==t.card.time &&
+        if(!t.ask && prior && prior->source==REPORT && prior->time==t.card.time && same_moment(prior->claim.when,t.card.claim.when) &&
                same_place(&prior->place,&t.card.place) &&
            !strcmp(prior->speaker,t.card.speaker) && same_atom(prior->claim,t.card.premise))
             t.card.ref=edit?edit-1:m->count;
@@ -347,8 +348,8 @@ static bool parse_rule(Rule *r,char **w,int n) {
     for(int i=2;i<=n;i++) {
         if(i<n && strcmp(w[i],"&") && strcmp(w[i],">"))continue;
         int len=i-start;
-        if(len<3 || len>4 || count>CONDITIONS)return false;
-        char *part[5]={"+"};
+        if(len<3 || len>5 || count>CONDITIONS)return false;
+        char *part[6]={"+"};
         for(int j=0;j<len;j++)part[j+1]=w[start+j];
         Turn t;
         if(!parse_turn(&t,part,len+1) || t.card.source!=FACT || *t.card.place.relation || t.card.time!=-1 ||

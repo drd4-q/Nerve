@@ -102,7 +102,8 @@ static void test_persistence(void) {
     assert(check("В 7 сейф опломбирован?",0).counter.n);
     context("В 5 экран светит. В 7 по слухам, экран погас. Кедр зелёный.");
     check("Экран светит?",1);
-    check("В 9 кедр зелёный?",1);
+    check("В 9 кедр зелёный?",0);
+    check("Кедр зелёный?",1);
     e.properties=(Properties){0};
 }
 

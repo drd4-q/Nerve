@@ -68,6 +68,9 @@ class PredicateKeys:
             i += 1
         premise = parts[1:2]==["if"]
         while i+2<len(parts):
+            if parts[i].startswith("@"):
+                i += 1
+                continue
             kind = parts[i].lstrip("!")
             # A numeric bound uses the exact operator name in nerve.properties.
             numeric = (kind=="r" and i+3<len(parts) and

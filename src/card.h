@@ -11,10 +11,21 @@ typedef enum { PROPERTY, MEMBER, HAS, RELATION, SAID, SUBSET, EXCLUDES, IF } Kin
    A CONDITION card links to the first one by ref, each links to the next. */
 typedef enum { FACT, RUMOR, REPORT, CONDITION, AND_PART } Source;
 enum { MISSING_SUBJECT=1, MISSING_VALUE=2, UNKNOWN_TIME=4 };
+/* Zero means unspecified in each dimension. Minutes are biased by one
+   so midnight is distinct from an absent clock. Each rule atom has its
+   own moment, including additional premises stored as AND_PART. */
+typedef struct { int date; unsigned short minute; unsigned char part; } Moment;
+static inline bool same_moment(Moment a,Moment b) {
+    return a.date==b.date && a.minute==b.minute && a.part==b.part;
+}
+static inline bool dated(Moment a) { return a.date || a.minute || a.part; }
+bool moment_read(const char *text,Moment *out);
+void moment_write(char key[64],Moment t);
 typedef struct {
     Kind kind;
     char subject[WORD], action[WORD], value[WORD];
     bool neg;
+    Moment when;
 } Atom;
 typedef struct { char relation[WORD], object[WORD]; } Place;
 static inline bool same_place(const Place *a,const Place *b) {
@@ -30,7 +41,7 @@ typedef struct {
     unsigned missing;
 } Card;
 static inline bool same_key(Atom a, Atom b) {
-    return a.kind==b.kind && !strcmp(a.subject,b.subject) &&
+    return a.kind==b.kind && same_moment(a.when,b.when) && !strcmp(a.subject,b.subject) &&
         !strcmp(a.action,b.action) && !strcmp(a.value,b.value);
 }
 static inline bool same_atom(Atom a, Atom b) {

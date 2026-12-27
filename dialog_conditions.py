@@ -1,5 +1,6 @@
 """Build one implication from independent, checked clause readings."""
 import re
+from dialog_time import AmbiguousHour, extract, stamp
 from dialog_guard import CardGuard, IncompleteCard, PRONOUN
 
 
@@ -97,18 +98,22 @@ def read_part(encoder, text):
     return []
 
 
+def bare(line):
+    return re.sub(r"^\+ @\S+ ","+ ",line)
+
+
 def check_part(guard, part, lines):
     if not lines or not any(w.isalpha() for w in part):
         raise IncompleteCard("Нет полной карточки.")
     for line in lines:
-        words = line.split()
+        words = bare(line).split()
         if len(words)<4 or words[0]!="+" or words[1].lstrip("!") not in ("p","m","r","h") or (
                 len(words)!=(5 if words[1].lstrip("!")=="r" else 4) or
                 any(w.split(":")[0] in ("_","<?>","<turn>") or len(w.encode())>=96 for w in words[2:])):
             raise IncompleteCard("Нужна простая карточка без пустых полей.")
     guard.check(part,lines)
     # Lemma coverage alone cannot certify the tense of a learned reading.
-    predicates = [line.split()[3].split("/")[0].lower() for line in lines
+    predicates = [line.split()[3].split("/")[0].lower() for line in map(bare,lines)
                   if line.split()[1].lstrip("!") in ("p","r")]
     for w in re.findall(r"[а-яё]+",part.lower()):
         verb = guard.morph.parse(w)[0]
@@ -141,12 +146,15 @@ def compile_rule(encoder, text):
                 lines = shared.lines
             else:
                 for segment in segments:
-                    cards = read_part(encoder,segment)
+                    plain,when = extract(segment,encoder.morph)
+                    cards = stamp(read_part(encoder,plain),when)
                     check_part(guard,segment,cards)
                     lines.extend(cards)
             if len(lines)>(1 if side else 6):
                 raise IncompleteCard("Допустимы до шести посылок и одно следствие.")
             sides.append(" & ".join(line[2:] for line in lines))
+        except AmbiguousHour:
+            raise
         except (ValueError,IndexError,AssertionError,RuntimeError) as exc:
             reason = str(exc) if isinstance(exc,IncompleteCard) else "Не удалось разобрать."
             raise label(side,part,reason) from exc
@@ -154,7 +162,8 @@ def compile_rule(encoder, text):
 
 
 def participants(atom):
-    return [1,3] if atom[0].lstrip("!") in ("r","h") else [1]
+    i = int(atom[0].startswith("@"))
+    return [i+1,i+3] if atom[i].lstrip("!") in ("r","h") else [i+1]
 
 
 def bind_rule(text, lines, guard):
@@ -205,7 +214,7 @@ def bind_rule(text, lines, guard):
         choices = [n for n,(g,a) in candidates.items() if not g or g in genders]
         # In a subject continuation prefer the sole animate referent over
         # an inanimate direct object. Never decide between two people.
-        if j==1 and len(choices)>1 and any(candidates[n][1]=="anim" for n in choices):
+        if j==participants(atom)[0] and len(choices)>1 and any(candidates[n][1]=="anim" for n in choices):
             choices = [n for n in choices if candidates[n][1]!="inan"]
         if len(choices)!=1:
             reason = " или ".join(choices)+"?" if choices else "Нет подходящего участника в A."

@@ -35,7 +35,9 @@ typedef struct {
 } Compositions;
 
 bool composes(const Compositions *rules,const char *first,const char *second);
+typedef struct { char before[WORD],after[WORD]; } ClockOrder;
 typedef struct {
+    ClockOrder clock;
     Compositions compositions;
     Numbers numbers;
     RelationProperty relations[LIMIT];

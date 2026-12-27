@@ -14,6 +14,7 @@ void facts_build(Facts *f,const Memory *m) {
 void facts_build_with_properties(Facts *f,const Memory *m,const Properties *properties) {
     *f=(Facts){.revision=m->revision,.latest=-1};
     if(properties) {
+        f->clock=properties->clock;
         f->numbers=properties->numbers;
         f->compositions=properties->compositions;
     }
@@ -53,7 +54,9 @@ Id facts_ignored(const Facts *f,const Memory *m,const Card *q) {
 }
 bool facts_in_scope(const Facts *f,const Memory *m,Id id,FactScope scope) {
     const Card *c=memory_get(m,id);
-    return c && same_place(&c->place,scope.place) && facts_active(f,m,id,scope.time);
+    return c && same_place(&c->place,scope.place) &&
+           same_moment(c->claim.when,scope.when) && (!scope.explicit_time || c->time>=0) &&
+           facts_active(f,m,id,scope.time);
 }
 bool facts_active(const Facts *f,const Memory *m,Id id,int time) {
     const Card *c=memory_get(m,id);
@@ -67,7 +70,7 @@ bool facts_active(const Facts *f,const Memory *m,Id id,int time) {
         if((f->relation[id]&FUNCTIONAL) || number) {
             for(Id j=1;j<=m->count;j++) {
                 const Card *d=memory_get(m,j);
-                if(!same_place(&c->place,&d->place) || d->time<=c->time || d->time>time || d->missing || d->source!=FACT ||
+                if(!same_moment(c->claim.when,d->claim.when) || !same_place(&c->place,&d->place) || d->time<=c->time || d->time>time || d->missing || d->source!=FACT ||
                    d->claim.kind!=RELATION || d->claim.neg ||
                    strcmp(c->claim.subject,d->claim.subject)) continue;
                 if(!number) {

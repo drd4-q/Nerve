@@ -18,7 +18,14 @@ Result engine_ask_card(Engine *e,Card q) {
     return r;
 }
 const char *label(int a) { return a>0?"да":a<0?"нет":"неизвестно"; }
+static void show_time(FILE *out,Moment t) {
+    if(!dated(t))return;
+    char key[64];
+    moment_write(key,t);
+    fprintf(out,"@%s ",key);
+}
 static void show(FILE *out,Atom a) {
+    show_time(out,a.when);
     const char *verbs[]={"","это","имеет","","","⊆","несовместим с",""};
     const char *verb=*a.action?a.action:verbs[a.kind];
     fprintf(out,"%s %s%s%s%s",a.subject,a.neg?"не ":"",verb,*verb?" ":"",a.value);
@@ -97,6 +104,7 @@ void explain(FILE *out,const Memory *m,Result r) {
 }
 
 static void condition(FILE *out,Atom a) {
+    show_time(out,a.when);
     const char *kind=a.kind==PROPERTY?"p":a.kind==MEMBER?"m":a.kind==HAS?"h":"r";
     fprintf(out,"%s%s %s%s%s %s\n",a.neg?"!":"",kind,a.subject,
             *a.action?" ":"",a.action,a.value);
@@ -115,8 +123,12 @@ static void gaps(Diagnosis *d,Card q,unsigned level) {
     if(level>=DEPTH) { fprintf(out,"%*sПредел дерева\n",indent,""); return; }
     for(Id i=1;i<=m->count;i++) {
         const Card *rule=memory_get(m,i);
-        if((*rule->place.relation && !same_place(&q.place,&rule->place)) ||
-           rule->source!=CONDITION || rule->missing || !same_atom(rule->claim,q.claim))continue;
+        if(rule->source!=CONDITION || rule->missing ||
+           (*rule->place.relation && !same_place(&q.place,&rule->place)))continue;
+        bool scoped=!timed_rule(m,rule);
+        Atom goal_atom=q.claim;
+        if(scoped)goal_atom.when=(Moment){0};
+        if(!same_atom(rule->claim,goal_atom))continue;
         if(d->seen[i]) {
             fprintf(out,"%*s%s #%u\n",indent,"",d->active[i]?"Цикл через":"См.",i);
             continue;
@@ -130,6 +142,7 @@ static void gaps(Diagnosis *d,Card q,unsigned level) {
         Card sub={.place=q.place,.time=q.time,.claim=rule->premise};
         Id ref=rule->ref;
         for(;;) {
+            if(scoped)sub.claim.when=q.claim.when;
             Card goal=sub;
             goal.claim=premise_goal(sub.claim);
             Result r=engine_ask_card(d->e,goal);

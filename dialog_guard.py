@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 import re
+from dialog_time import IncompleteCard, verify_time
 from morph_actions import comparative, person_name
 
 PRONOUN = re.compile(r"(?<!\w)(я|ты|мы|вы|меня|мне|мной|мною|тебя|тебе|тобой|тобою|нас|нам|нами|вас|вам|вами|он[аои]?|его|него|е[её]|не[её]|ему|нему|ей|ней|ею|нею|н[её]м|ним|им|ими|ними|их|них)(?!\w)", re.I)
@@ -11,10 +12,6 @@ RELATORS = frozenset(("до","после","перед","между","за","по
                       "около","возле","внутри","вне","среди","вдоль","вокруг","от","из",
                       "когда","пока","спустя","уже","ещё","еще"))
 NEGATION = {"не","нет","без"}
-
-
-class IncompleteCard(ValueError):
-    """The proposed reading is not safe to commit or ask."""
 
 
 @dataclass(frozen=True)
@@ -37,7 +34,8 @@ def fields(lines):
         words = iter(line.split()[1:])
         for item in words:
             if item.startswith("@"):
-                times.add(int(item[1:]))
+                if item[1:].isdigit():
+                    times.add(int(item[1:]))
             elif item.startswith("%"):
                 place = tuple(item[1:].split(":"))
             elif item.startswith("R:"):
@@ -89,6 +87,7 @@ class CardGuard:
         return [self.form(w)[0] for w in TOKEN.findall(field)]
 
     def check(self, text, lines, *, edited=False, replacements=()):
+        text = verify_time(text,lines,self.morph)
         atoms,times,speakers = fields(lines)
         original = TOKEN.findall(text)
         tokens = [w.lower() for w in original]

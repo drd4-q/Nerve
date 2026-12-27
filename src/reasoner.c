@@ -75,6 +75,51 @@ static bool functional_conflict(const Memory *m,const Facts *f,const Atom *goal,
     return false;
 }
 
+/* Only a positive occurrence can witness a broader interval. A single
+   negative observation does not say the event never occurred that day.
+   Don't widen edges when building paths, intervals or functional bounds. */
+static bool occurrence(const Memory *m,const Facts *f,Id id,Atom goal,FactScope scope) {
+    const Atom *a=&memory_get(m,id)->claim;
+    Moment t=a->when, query=goal.when;
+    if(goal.neg || !dated(query) || t.date!=query.date || query.minute ||
+       (query.part && query.part!=t.part) || same_moment(t,query) ||
+       (goal.kind!=PROPERTY && goal.kind!=RELATION) || f->relation[id])return false;
+    scope.when=goal.when=t;
+    return same_atom(*a,goal) && facts_in_scope(f,m,id,scope) && !disputed(m,f,id,scope);
+}
+
+/* Compare two explicitly clocked, unique events, never a forecast, a
+   reported event, a different action, or one of several possible runs. */
+static Path clock_order(const Memory *m,const Facts *f,const Atom *g,FactScope scope) {
+    Path none={0};
+    if(g->kind!=RELATION || !*f->clock.before || !strcmp(g->subject,g->value))return none;
+    const char *sep=strrchr(g->action,'/');
+    if(!sep || !sep[1])return none;
+    size_t n=(size_t)(sep-g->action);
+    bool before=n==strlen(f->clock.before) && !strncmp(g->action,f->clock.before,n);
+    if(!before && (n!=strlen(f->clock.after) || strncmp(g->action,f->clock.after,n)))return none;
+    Id ids[2]={0};
+    Moment times[2]={{0}};
+    for(Id i=1;i<=m->count;i++) {
+        const Card *c=memory_get(m,i);
+        const Atom *a=&c->claim;
+        if(c->source!=FACT || c->missing || a->kind!=PROPERTY || strcmp(a->value,sep+1) ||
+           !same_place(&c->place,scope.place))continue;
+        unsigned k=!strcmp(a->subject,g->subject)?0:!strcmp(a->subject,g->value)?1:2;
+        Moment t=a->when;
+        if(k==2 || (scope.when.date && scope.when.date!=t.date) ||
+           (scope.when.part && scope.when.part!=t.part) ||
+           (scope.when.minute && scope.when.minute!=t.minute))continue;
+        if(a->neg || !t.minute || (ids[k] && !same_moment(t,times[k])))return none;
+        ids[k]=i;
+        times[k]=t;
+    }
+    if(!ids[0] || !ids[1] || times[0].date!=times[1].date)return none;
+    bool holds=before ? times[0].minute<times[1].minute : times[0].minute>times[1].minute;
+    if(holds==g->neg)return none;
+    return (Path){.n=2,.ids={ids[0],ids[1]}};
+}
+
 /* A path starts with the requested action. Further steps must preserve that
    action by transitivity or by an explicitly ordered composition. */
 static Path relation_path(const Memory *m,const Facts *f,const Atom *goal,
@@ -94,10 +139,11 @@ static Path relation_path(const Memory *m,const Facts *f,const Atom *goal,
         if(a->kind!=goal->kind || a->neg)continue;
         unsigned flags=f->relation[i];
         if(spatial) {
+            FactScope local=scope;
+            local.place=&card->place;
             if(!flags || strcmp(a->value,goal->value) ||
                strcmp(card->place.relation,scope.place->relation) ||
-               !facts_active(f,m,i,scope.time))continue;
-            FactScope local={scope.time,&card->place};
+               !facts_in_scope(f,m,i,local))continue;
             if(!disputed(m,f,i,local))
                 edges[n++]=(Edge){i,!goal->neg || (flags&ASYMMETRIC),flags&TRANSITIVE};
             continue;
@@ -168,6 +214,19 @@ static void finish_path(Path *best,Path path,const Path *suffix) {
     evolve_keep(best,path);
 }
 
+/* Timeless rules apply within one scope. An explicit schedule instead
+   binds each premise and the conclusion to its own written time. */
+bool timed_rule(const Memory *m,const Card *rule) {
+    if(dated(rule->claim.when) || dated(rule->premise.when))return true;
+    for(Id i=rule->ref;i;) {
+        const Card *p=memory_get(m,i);
+        if(!p || p->source!=AND_PART || p->ref>=i)break;
+        if(dated(p->claim.when))return true;
+        i=p->ref;
+    }
+    return false;
+}
+
 /* Apply the same proof and counterproof checks to every conjunct, including
    the inline one. The rule itself is never evidence for any of its premises. */
 static Path joint_proof(const Memory *m,const Facts *f,Card q,Id id,
@@ -175,7 +234,10 @@ static Path joint_proof(const Memory *m,const Facts *f,Card q,Id id,
     const Card *rule=memory_get(m,id);
     Path all={0};
     q.premise=(Atom){0};
+    Moment inherited=q.claim.when;
+    bool scoped=!timed_rule(m,rule);
     q.claim=premise_goal(rule->premise);
+    if(scoped)q.claim.when=inherited;
     Id ref=rule->ref;
     for(;;) {
         Path yes=reason_at(m,f,q,search,limited,level+1);
@@ -192,6 +254,7 @@ static Path joint_proof(const Memory *m,const Facts *f,Card q,Id id,
         const Card *part=memory_get(m,ref);
         if(!part || part->source!=AND_PART || part->missing)return (Path){0};
         q.claim=premise_goal(part->claim);
+        if(scoped)q.claim.when=inherited;
         ref=part->ref;
     }
     append_rule(&all,id);
@@ -200,7 +263,7 @@ static Path joint_proof(const Memory *m,const Facts *f,Card q,Id id,
 
 static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
                       bool *limited,unsigned level) {
-    FactScope scope={q.time<0?f->latest:q.time,&q.place};
+    FactScope scope={q.time<0?f->latest:q.time,&q.place,q.claim.when,q.time>=0};
     Path best={0};
     if(level>=DEPTH || ++search->calls>4*NODES) {
         search->exhausted=true;
@@ -224,11 +287,13 @@ static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
         if(!number_proof(m,f,&cur.goal,scope,&path)) {
             for(Id j=facts_first(f,&cur.goal);j;j=f->next[j]) {
                 const Card *c=memory_get(m,j);
-                if(!same_atom(c->claim,cur.goal) || !facts_in_scope(f,m,j,scope)) continue;
+                if(!(same_atom(c->claim,cur.goal) && facts_in_scope(f,m,j,scope)) &&
+                   !occurrence(m,f,j,cur.goal,scope))continue;
                 if(cur.goal.kind==SAID && !same_atom(q.premise,c->premise)) continue;
                 path=(Path){.n=1,.ids={j}};
                 break;
             }
+            if(!path.n)path=clock_order(m,f,&cur.goal,scope);
             if(!path.n && (cur.goal.kind==RELATION ||
                            (cur.goal.kind==PROPERTY && *q.place.relation)))
                 path=relation_path(m,f,&cur.goal,scope,budget,limited);
@@ -244,10 +309,13 @@ static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
         for(unsigned j=0;j<f->nrules && !search->exhausted;j++) {
             Id id=search->order[j];
             const Card *rule=memory_get(m,id);
+            bool scheduled=rule->source==CONDITION && timed_rule(m,rule);
             bool joint=rule->source==CONDITION &&
-                       (rule->ref || prospective(&rule->premise) || prospective(&rule->claim));
-            Atom next;
-            if(!reduce_goal(cur.goal,rule,joint,&next))continue;
+                       (scheduled || rule->ref || prospective(&rule->premise) || prospective(&rule->claim));
+            Atom next,goal=cur.goal;
+            if(!scheduled && rule->source==CONDITION)goal.when=(Moment){0};
+            if(!reduce_goal(goal,rule,joint,&next))continue;
+            if(!scheduled)next.when=cur.goal.when;
             if(joint) {
                 if(search->active[id])continue;
                 search->active[id]=true;

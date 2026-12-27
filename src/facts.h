@@ -4,6 +4,7 @@
 #include "properties.h"
 #define BUCKETS 521
 typedef struct {
+    ClockOrder clock;
     Numbers numbers;
     Compositions compositions;
     bool incomplete;
@@ -18,7 +19,7 @@ void facts_build_with_properties(Facts *f,const Memory *m,const Properties *prop
 void facts_build(Facts *f,const Memory *m);
 Id facts_first(const Facts *f,const Atom *a);
 Id facts_ignored(const Facts *f,const Memory *m,const Card *q);
-typedef struct { int time; const Place *place; } FactScope;
+typedef struct { int time; const Place *place; Moment when; bool explicit_time; } FactScope;
 bool facts_in_scope(const Facts *f,const Memory *m,Id id,FactScope scope);
 bool facts_active(const Facts *f,const Memory *m,Id id,int time);
 #endif
