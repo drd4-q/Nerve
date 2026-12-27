@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 import re
 from dialog_time import IncompleteCard, verify_time
-from morph_actions import comparative, person_name
+from morph_actions import comparative, person_name, item_noun
 
 PRONOUN = re.compile(r"(?<!\w)(я|ты|мы|вы|меня|мне|мной|мною|тебя|тебе|тобой|тобою|нас|нам|нами|вас|вам|вами|он[аои]?|его|него|е[её]|не[её]|ему|нему|ей|ней|ею|нею|н[её]м|ним|им|ими|ними|их|них)(?!\w)", re.I)
 TOKEN = re.compile(r"\d{1,2}:\d{2}|[+-]?\d+(?:[.,]\d+)?|[^\W\d_]+|[<>≤≥]=?")
@@ -148,6 +148,27 @@ class CardGuard:
         if problems:
             raise IncompleteCard(" ".join(dict.fromkeys(problems)))
 
+    def held_words(self, tokens, atoms):
+        """Resolve only object slots governed by possession, including lists."""
+        values = {(a.neg,a.value.lower().replace("ё","е")) for a in atoms if a.kind=="h"}
+        if not values:
+            return set()
+        matched = set()
+        for i,op in enumerate(tokens):
+            if op not in ("есть","нет"):
+                continue
+            neg = op=="нет"
+            j = i+1
+            while j<len(tokens):
+                noun = item_noun(self.morph.parse(tokens[j]),"gent" if neg else "nomn")
+                if not noun or (neg,noun.normal_form.replace("ё","е")) not in values:
+                    break
+                matched.add(j)
+                j += 1
+                if j<len(tokens) and tokens[j]=="и":
+                    j += 1
+        return matched
+
     def missing_words(self, lines, atoms, times, original, covered, predicates, edited):
         tokens = [w.lower() for w in original]
         forms = [self.form(w) for w in original]
@@ -161,10 +182,13 @@ class CardGuard:
                 # A named numeric bound may encode its own polarity.
                 negative += 1
                 negative_predicates.update(words)
+        held = self.held_words(tokens,atoms)
         has = any(a.kind=="h" for a in atoms)
         group = any("+" in a.subject for a in atoms)
         lost = []
         for i,(word,(key,pos)) in enumerate(zip(tokens,forms)):
+            if i in held:
+                continue
             if ":" in word:
                 hours,minutes = map(int,word.split(":"))
                 if hours>=24 or minutes>=60 or hours*60+minutes not in times:

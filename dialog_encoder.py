@@ -10,8 +10,9 @@ from pathlib import Path
 
 import dialog_time as timing
 import dialog_open
+from dialog_gap import Clarification
 from dialog_conditions import bind_rule, compile_rule
-from morph_actions import PredicateKeys, comparative, person_name
+from morph_actions import PredicateKeys, comparative, person_name, item_noun
 from dialog_guard import CardGuard, IncompleteCard, PRONOUN
 
 DATA = Path(os.environ.get("NERVE_DATA", Path.home() / "ds")).resolve()
@@ -117,7 +118,7 @@ class Encoder:
             fields.append(value or "<?>")
         return " ".join(fields)
 
-    def noun_list(self, words, case, negative=False):
+    def noun_list(self, words, case, negative=False, *, held=False):
         """Parse a whole list. Pronouns retain the exact case used by the speaker."""
         if words==["кто"] and case=="nomn":
             return ["кто"]
@@ -133,11 +134,15 @@ class Encoder:
                 options = [p for p in parses if p.tag.case=="gent"]
             if not options:
                 return []
-            form = person_name(options) or options[0]
-            if not pronoun and case=="nomn" and form.tag.number=="plur":
+            form = (item_noun(options,case) if held and not pronoun else None)
+            form = form or person_name(options) or options[0]
+            if not held and not pronoun and case=="nomn" and form.tag.number=="plur":
                 name = w+":мн"
             else:
                 name = w if pronoun else self.noun(form.normal_form)
+                if (not pronoun and form.tag.number=="plur" and "Name" not in form.tag
+                        and name.endswith((":м",":ж",":ср"))):
+                    name += "+мн"
             if name not in found:
                 found.append(name)
         return found
@@ -171,7 +176,7 @@ class Encoder:
         if not owner or words[0] not in ("есть","нет"):
             return None
         neg = words[0]=="нет"
-        objects = self.noun_list(words[1:],"gent" if neg else "nomn")
+        objects = self.noun_list(words[1:],"gent" if neg else "nomn",held=True)
         if not objects:
             return None
         sign = "?" if question else "+"
@@ -904,10 +909,21 @@ class Session:
 
     def reset(self):
         self.draft = self.rejected = self.resolving = self.last = None
+        self.gap = False
+        self.clarifying = None
         self.history = {}
         self.previous = ""
 
-    def confirm(self):
+    def check_gap(self, commands, manual=False):
+        if not self.gap:
+            return False
+        pending = Clarification(commands.copy(),manual)
+        if not pending.prompt(self.backend.keys.morph):
+            return False
+        self.clarifying = pending
+        return True
+
+    def confirm(self, resolved=None):
         d = self.draft
         if d.blocked:
             d.error(IncompleteCard(d.clarification) if d.clarification else "Сначала исправьте карточку.")
@@ -915,18 +931,22 @@ class Session:
         if d.joint:
             print("Сначала выберите «каждый» или «вместе».")
             return
+        commands = resolved or d.bound or d.lines
+        if not resolved and self.check_gap(commands):
+            return
         multi = len(d.lines)>1
         if multi:
             self.backend.send("/begin")
         messages = []
         d.applied = []
-        for cmd in d.bound or d.lines:
+        for cmd in commands:
             out, records = self.backend.send(cmd)
             if self.backend.waiting and not multi:
                 self.resolving, self.draft = d, None
                 print(out, end="")
                 return
             if len(records)!=1:
+                self.gap = True
                 if multi:
                     self.backend.send("/rollback")
                     print("Набор не принят. Уточните поля всех карточек.")
@@ -946,6 +966,7 @@ class Session:
         self.accepted(d)
 
     def accepted(self, d):
+        self.gap = False
         self.previous = d.text
         self.last = d
         for i,_ in d.applied:
@@ -1001,6 +1022,7 @@ class Session:
                     self.accepted(target)
                     return
         if records:
+            self.gap = False
             self.last = None
             self.previous = ""
 
@@ -1020,9 +1042,25 @@ class Session:
             if line=="/reset":
                 self.reset()
             else:
+                if self.resolving or self.draft:
+                    self.gap = True
+                self.clarifying = None
                 self.resolving = self.draft = self.rejected = None
             out,_ = self.backend.send(line)
             print(out,end="")
+            return
+        if self.clarifying:
+            pending = self.clarifying
+            if not pending.answer(line,self.backend,self.encoder):
+                pending.prompt(self.backend.keys.morph)
+                return
+            if pending.prompt(self.backend.keys.morph):
+                return
+            self.clarifying = None
+            if pending.manual:
+                self.manual(pending.commands[0],False)
+            else:
+                self.confirm(pending.commands)
             return
         correction = line.startswith("! ") or bool(REPLACE.fullmatch(line))
         if self.backend.waiting:
@@ -1056,6 +1094,7 @@ class Session:
             elif reply in ("да","д","yes","y","ок"):
                 self.confirm()
             elif line.casefold() in ("нет","н","no","n"):
+                self.gap = True
                 self.rejected,self.draft=self.draft,None
                 print("Отклонено. Для исправления введите /edit и карточку.")
             elif self.draft.clarification and not correction and not line.startswith(("+","?","!","/")):
@@ -1068,6 +1107,8 @@ class Session:
                     elif len(line.split())<=2:
                         self.draft.error(self.draft.ambiguous)
                         return
+                if not self.draft.ambiguous:
+                    self.gap = True
                 self.draft = None
                 self.handle(line)
             else:
@@ -1085,7 +1126,10 @@ class Session:
                 try:
                     self.guard.check("",[line])
                 except IncompleteCard as error:
+                    self.gap = True
                     print(error, "Уточните карточку и введите её заново.")
+                    return
+                if self.check_gap([line],manual=True):
                     return
             self.manual(line,correction)
             return
@@ -1112,15 +1156,19 @@ class Session:
             self.draft.error(error)
             return
         except SeparateGroups:
+            self.gap = True
             print("Две разные группы. Введите каждую часть отдельно.")
             return
         except TooManyCards as error:
+            self.gap = True
             print(f"Получается {error.args[0]} карточек. Максимум {MAX_CARDS}. Разделите фразу.")
             return
         except ValueError:
+            self.gap = True
             print("Слишком длинная фраза для encoder. Разделите её.")
             return
         except (IndexError, AssertionError, RuntimeError) as error:
+            self.gap = True
             print("Encoder не смог разобрать фразу.", error)
             return
         try:

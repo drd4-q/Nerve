@@ -14,6 +14,13 @@ def person_name(parses):
     return max(names,key=lambda p:("Fixd" not in p.tag,p.score),default=None)
 
 
+def item_noun(parses, case):
+    """Select a common noun licensed by its syntactic case, not the top POS."""
+    options = [p for p in parses if p.is_known and p.tag.POS=="NOUN" and
+               p.tag.case==case and "Abbr" not in p.tag]
+    return max(options, key=lambda p:(p.score,p.tag.animacy=="inan"),default=None)
+
+
 class PredicateKeys:
     def __init__(self, morph):
         self.morph = morph
@@ -58,6 +65,19 @@ class PredicateKeys:
             tail[0] = self.base(tail[0])
         return "/".join([head]+tail)
 
+    @lru_cache(maxsize=2048)
+    def item(self, token):
+        # Keep plural agreement in the draft until the verb has been parsed.
+        # Group names, people and plural-only nouns retain their own identity.
+        word,_,tag = token.partition(":")
+        if tag!="мн" or not word.isalpha() or not word.islower():
+            return token
+        form = item_noun(self.morph.parse(word),"nomn")
+        if not form or form.tag.animacy!="inan" or "Pltm" in form.tag:
+            return token
+        gender = {"masc":"м","femn":"ж","neut":"ср"}.get(form.tag.gender)
+        return form.normal_form+":"+gender+"+мн" if gender else token
+
     def command(self, line):
         """Apply the same keys to facts, questions and every atom of a rule."""
         parts = line.split()
@@ -72,6 +92,11 @@ class PredicateKeys:
                 i += 1
                 continue
             kind = parts[i].lstrip("!")
+            if kind in ("p","h","r","m"):
+                parts[i+1] = self.item(parts[i+1])
+                if kind=="h" or (kind=="r" and i+3<len(parts)):
+                    j = i+2+(kind=="r")
+                    parts[j] = self.item(parts[j])
             # A numeric bound uses the exact operator name in nerve.properties.
             numeric = (kind=="r" and i+3<len(parts) and
                        re.fullmatch(r"[+-]?[0-9]+(?:[.,][0-9]+)?",parts[i+3].split(":")[0]))

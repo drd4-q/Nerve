@@ -4,7 +4,7 @@
 typedef enum { POLAR, WHO, WHERE, WHEN } Target;
 enum { SUBJECT, VALUE, SLOTS_PER_CARD };
 #define WORDS 64
-typedef struct { int gender; char group[WORD]; } Tag;
+typedef struct { int gender; bool plural; char group[WORD]; } Tag;
 typedef struct {
     Card card;
     Tag tags[SLOTS_PER_CARD];
@@ -63,6 +63,13 @@ static bool field(Turn *t,unsigned k,char *s) {
     if(suffix) {
         char *group=strchr(suffix,':');
         if(group) *group++=0;
+        /* A plural mention of an item retains its canonical singular key. */
+        char *plural=strstr(suffix,"+мн");
+        if(plural && !strcmp(plural,"+мн")) {
+            *plural=0;
+            if(g || !gender(suffix) || gender(suffix)==gender("мн"))return false;
+            tag->plural=true;
+        }
         int explicit_gender=gender(suffix);
         if(explicit_gender) {
             if(g && !(g & explicit_gender)) return false;
@@ -181,6 +188,7 @@ static Tag describe(const Dialog *d,const char *name) {
         for(unsigned j=0;j<2;j++)if(participant(a,j) && !strcmp(name,j?a->value:a->subject)) {
             Tag tag=d->tags[i-1][j];
             if(tag.gender)found.gender=tag.gender;
+            found.plural|=tag.plural;
             if(*tag.group)word(found.group,tag.group);
         }
     }
@@ -209,7 +217,8 @@ static Candidates find(const Dialog *d,unsigned k) {
                 if(!participant(a,j))continue;
                 Tag tag=describe(d,name);
                 if(*wanted.group && strcmp(wanted.group,tag.group))continue;
-                if(wanted.gender && !(tag.gender & wanted.gender)) {
+                int forms=tag.gender | (tag.plural?gender("мн"):0);
+                if(wanted.gender && !(forms & wanted.gender)) {
                     /* Missing gender is possible, never certain. Without an
                        explicit group, keep the role of an unmarked mention. */
                     if(tag.gender || !(wanted.gender & (gender("м")|gender("ж"))))continue;

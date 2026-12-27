@@ -197,6 +197,8 @@ def bind_rule(text, lines, guard):
             if name=="~" or PRONOUN.fullmatch(name):
                 continue
             gender = tag.split(":")[0]
+            if gender.endswith("+мн"):
+                gender = "мн"
             if gender not in ("м","ж","ср","мн"):
                 gender = None
             noun = next((p for p in guard.morph.parse(name) if p.tag.POS=="NOUN"),None)
