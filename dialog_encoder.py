@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import dialog_time as timing
+import dialog_open
 from dialog_conditions import bind_rule, compile_rule
 from morph_actions import PredicateKeys, comparative, person_name
 from dialog_guard import CardGuard, IncompleteCard, PRONOUN
@@ -118,6 +119,8 @@ class Encoder:
 
     def noun_list(self, words, case, negative=False):
         """Parse a whole list. Pronouns retain the exact case used by the speaker."""
+        if words==["кто"] and case=="nomn":
+            return ["кто"]
         if not words or len(words)%2==0 or any(w not in ("и",",") for w in words[1::2]):
             return []
         found = []
@@ -506,6 +509,9 @@ class Encoder:
         dated = self.dated_draft(text,previous)
         if dated:
             return dated
+        opened = dialog_open.parse(self,text)
+        if opened:
+            return Draft(text,previous if PRONOUN.search(text) else "",opened)
         row = dict(text=text, previous="")
         self.tokens(row)
         pronouns = PRONOUN.findall(text.lower())
@@ -572,6 +578,7 @@ class Backend:
         self.rule_phrases = {}
         self.saved_state = None
         self.surface = {}
+        self.calendar = {}
         self.claims = {}
         self.last_claim = None
 
@@ -629,6 +636,7 @@ class Backend:
         if line=="/reset":
             self.rule_phrases.clear()
             self.surface.clear()
+            self.calendar.clear()
             self.claims.clear()
             self.last_claim = None
         if line.startswith("! ") and not self.waiting:
@@ -662,7 +670,9 @@ class Backend:
                 if applied and original.startswith("+ if "):
                     self.remember_rule(original)
                 return "".join(output), applied
-            if s.startswith("\x1fcard\t"):
+            if s.startswith("\x1fanswers\t"):
+                output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar))
+            elif s.startswith("\x1fcard\t"):
                 applied.append(unpack(s.rstrip("\n").split("\t")[1:]))
             else:
                 output.append(self.explain(s))
@@ -807,7 +817,7 @@ class Draft:
         for cmd,card in zip(self.lines,cards):
             words = cmd.lower().split()
             i = 1
-            while i<len(words) and (words[i].startswith(("@","%","r:")) or words[i]=="u"):
+            while i<len(words) and (words[i].startswith(("@","%","r:")) or words[i] in ("u","где","когда")):
                 i += 1
             if i>=len(words) or words[i].lstrip("!") not in ("p","h","m","r"):
                 return False
@@ -852,6 +862,9 @@ class Draft:
             # three slots and cannot point at a synthetic group name.
             target = FEEDBACK.with_suffix(".lists.jsonl")
             row["format"] = "dialog-list"
+        if any(x.startswith("? ") and dialog_open.TARGETS.intersection(x.split()) for x in self.lines):
+            target = FEEDBACK.with_suffix(".open.jsonl")
+            row["format"] = "dialog-open"
         if compound:
             # Current heads cannot label AND_PART. Keep the complete commands
             # separately, never train on a rule silently reduced to one premise.
@@ -873,7 +886,7 @@ def tag_fields(line, encoder):
     """Manual edits keep explicit labels, otherwise infer noun gender."""
     words = line.split()
     i = 1
-    while i<len(words) and (words[i].startswith(("@","%","R:")) or words[i]=="U"):
+    while i<len(words) and (words[i].startswith(("@","%","R:")) or words[i] in ("U","где","когда")):
         i += 1
     if i+2<len(words) and words[i].lstrip("!") in ("p","h","m","r","s"):
         words[i+1] = encoder.noun(words[i+1])
@@ -938,6 +951,7 @@ class Session:
         for i,_ in d.applied:
             if i:
                 self.history[i] = d
+                self.backend.calendar[i] = dialog_open.date_words(d.text,self.backend.keys.morph)
         if d.edited:
             try:
                 d.save()

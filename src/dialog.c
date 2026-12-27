@@ -1,12 +1,14 @@
 #include "dialog.h"
 #include <stdlib.h>
 
+typedef enum { POLAR, WHO, WHERE, WHEN } Target;
 enum { SUBJECT, VALUE, SLOTS_PER_CARD };
 #define WORDS 64
 typedef struct { int gender; char group[WORD]; } Tag;
 typedef struct {
     Card card;
     Tag tags[SLOTS_PER_CARD];
+    Target target;
     bool ask, hole[SLOTS_PER_CARD];
 } Turn;
 typedef struct {
@@ -88,6 +90,10 @@ static bool parse_turn(Turn *t,char **w,int n) {
     if(i<n && w[i][0]=='@') {
         if(!moment_read(w[i++]+1,&a->when))return false;
     }
+    if(t->ask && i<n) {
+        if(!strcmp(w[i],"где")) { t->target=WHERE; i++; }
+        else if(!strcmp(w[i],"когда")) { t->target=WHEN; i++; }
+    }
     /* %relation:object follows optional @minutes and precedes the source. */
     if(i<n && w[i][0]=='%') {
         char *relation=w[i++]+1;
@@ -97,6 +103,7 @@ static bool parse_turn(Turn *t,char **w,int n) {
         if(!strcmp(relation,"_") || !strcmp(object,"_") ||
            !word(c->place.relation,relation) || !word(c->place.object,object))return false;
     }
+    if(t->target==WHERE && *c->place.relation)return false;
     if(!t->ask && i<n) {
         if(!strcmp(w[i],"U")) { c->source=RUMOR; i++; }
         else if(!strncmp(w[i],"R:",2)) {
@@ -113,7 +120,7 @@ static bool parse_turn(Turn *t,char **w,int n) {
     else if(!strcmp(kind,"r"))a->kind=RELATION;
     else if(!strcmp(kind,"s")) {
         /* s speaker verb > embedded atom. The report itself is a separate card. */
-        if(c->source!=FACT || n-i<6 || n-i>7 || strcmp(w[i+2],">"))return false;
+        if(t->target || c->source!=FACT || n-i<6 || n-i>7 || strcmp(w[i+2],">"))return false;
         a->kind=SAID;
         if(!field(t,SUBJECT,w[i]) || t->hole[SUBJECT] ||
            !word(a->action,w[i+1]) || !word(c->speaker,a->subject))return false;
@@ -131,6 +138,10 @@ static bool parse_turn(Turn *t,char **w,int n) {
     if((a->kind==EXCLUDES || a->kind==SUBSET) && (a->neg || t->ask))return false;
     if(n-i!=(a->kind==RELATION?3:2))return false;
     if(!field(t,SUBJECT,w[i++]))return false;
+    if(!strcmp(a->subject,"кто")) {
+        if(!t->ask || t->target)return false;
+        t->target=WHO;
+    }
     if(a->kind==RELATION && (!strcmp(w[i],"_") || !word(a->action,w[i++])))return false;
     return field(t,VALUE,w[i]);
 }
@@ -240,6 +251,62 @@ static void record(Dialog *d,Id id,const Card *c) {
     moment_write(premise,c->premise.when);
     fprintf(d->out,"\t%s\t%s\t%s\t%s\n",c->place.relation,c->place.object,when,premise);
 }
+/* Project a field of a proven occurrence. Never join time and place
+   across two events. Missing qualifiers in an open question are filters
+   left unspecified, not changes to yes/no entailment. */
+static void open_answer(Dialog *d,const Turn *t) {
+    const Memory *m=&d->e->mem;
+    const Card *q=&t->card;
+    const Atom *goal=&q->claim;
+    Moment want=goal->when;
+    char values[LIMIT][2*WORD];
+    Id ids[LIMIT];
+    unsigned count=0;
+    for(Id id=1;id<=m->count;id++) {
+        const Card *c=memory_get(m,id);
+        const Atom *a=&c->claim;
+        if((c->source!=FACT && c->source!=CONDITION) || c->missing ||
+           a->kind!=goal->kind || a->neg!=goal->neg ||
+           strcmp(a->action,goal->action) || strcmp(a->value,goal->value) ||
+           (t->target!=WHO && strcmp(a->subject,goal->subject)))continue;
+        Moment at=a->when;
+        if((want.date && want.date!=at.date) || (want.part && want.part!=at.part) ||
+           (want.minute && want.minute!=at.minute) ||
+           (*q->place.relation && !same_place(&q->place,&c->place)))continue;
+        char *answer=values[count];
+        if(t->target==WHO) {
+            if(!*a->subject || !strcmp(a->subject,"~"))continue;
+            strcpy(answer,a->subject);
+        } else if(t->target==WHERE) {
+            if(!*c->place.relation || !*c->place.object)continue;
+            snprintf(answer,2*WORD,"%s:%s",c->place.relation,c->place.object);
+        } else {
+            if(!dated(at) || same_moment(want,at))continue;
+            moment_write(answer,at);
+        }
+        unsigned i=0;
+        while(i<count && strcmp(answer,values[i]))i++;
+        if(i<count)continue;
+        Card bound={.claim=*a,.place=c->place,.time=-1};
+        Result r=engine_ask_card(d->e,bound);
+        if(r.answer==1 && !r.limited)ids[count++]=id;
+    }
+    if(!count) { fputs("неизвестно\n",d->out);return; }
+    if(d->wire)fprintf(d->out,"\037answers\t%s\t",t->target==WHO?"кто":t->target==WHERE?"где":"когда");
+    for(unsigned i=0;i<count;i++) {
+        if(d->wire)fprintf(d->out,"%u\t%s%s",ids[i],values[i],i+1<count?"\t":"");
+        else fprintf(d->out,"%s%s",i?", ":"",values[i]);
+    }
+    fputc('\n',d->out);
+    if(d->trace)for(unsigned i=0;i<count;i++) {
+        const Card *c=memory_get(m,ids[i]);
+        Card bound={.claim=c->claim,.place=c->place,.time=-1};
+        Path proof=engine_ask_card(d->e,bound).proof;
+        fputs("Основание",d->out);
+        for(unsigned j=0;j<proof.n;j++)fprintf(d->out," #%u",proof.ids[j]);
+        fputc('\n',d->out);
+    }
+}
 static void finish(Dialog *d,Turn t,Id edit) {
     Memory *m=&d->e->mem;
     if(t.card.claim.kind==SAID) {
@@ -252,7 +319,9 @@ static void finish(Dialog *d,Turn t,Id edit) {
             t.card.ref=edit?edit-1:m->count;
     }
     if(!known(d,&t,edit)) { fputs("Ошибка: несовместимые метки\n",d->out);return; }
-    if(t.ask) {
+    if(t.target) {
+        open_answer(d,&t);
+    } else if(t.ask) {
         Result r=engine_ask_card(d->e,t.card);
         fprintf(d->out,"%s\n",label(r.answer));
         explain_rules(d->out,d->e,t.card,r,d->trace);
@@ -327,7 +396,7 @@ static bool correct(Dialog *d,Id id,const char *old,char *replacement) {
     bool value=!strcmp(slot(&t,VALUE),old);
     bool action=t.card.claim.kind==RELATION && !strcmp(t.card.claim.action,old);
     bool place=*t.card.place.object && !strcmp(t.card.place.object,old);
-    if(subject+value+action+place!=1)return false;
+    if(subject+value+action+place!=1 || (t.target==WHO && subject))return false;
     if(place) {
         if(!strcmp(replacement,"_") || strchr(replacement,':') ||
            !word(t.card.place.object,replacement))return false;

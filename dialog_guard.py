@@ -40,7 +40,7 @@ def fields(lines):
                 place = tuple(item[1:].split(":"))
             elif item.startswith("R:"):
                 speakers.append(item[2:])
-            elif item not in ("if","U","&",">"):
+            elif item not in ("if","U","&",">","где","когда"):
                 kind = item.lstrip("!")
                 subject = next(words).partition(":")[0]
                 action = next(words) if kind in ("r","s") else ""
@@ -93,6 +93,16 @@ class CardGuard:
         tokens = [w.lower() for w in original]
         source = [self.form(w)[0] for w in original]
         covered = set()
+        for line in lines:
+            words = line.split()
+            start = 1+int(words[1].startswith("@"))
+            if words[0]=="?" and words[start] in ("где","когда"):
+                covered.add(words[start])
+        if lines[0].startswith("? ") and "если" not in tokens:
+            required = set(tokens) & {"где","когда","кто"}
+            targets = covered | ({"кто"} if any(a.subject=="кто" for a in atoms) else set())
+            if required!=targets and text:
+                raise IncompleteCard("Проверьте поле вопроса «"+"», «".join(sorted(required ^ targets))+"».")
         predicates = set()
         problems = []
         for field in speakers:
