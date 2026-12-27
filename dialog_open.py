@@ -4,13 +4,36 @@ import re
 import dialog_time as timing
 from dialog_time import IncompleteCard
 
-TARGETS = {"кто", "где", "когда"}
+TARGETS = {"кто", "где", "когда", "что"}
+# The user's "я" is "ты" when nerve answers, and the other way round.
+SPEAKER = {"я":"ты","ты":"я","мы":"вы","вы":"мы","меня":"тебя","тебя":"меня"}
 CASES = {"в":"loct","на":"loct","за":"ablt","под":"ablt","перед":"ablt",
          "над":"ablt","возле":"gent","около":"gent"}
 
 
+def parse_object(encoder, body):
+    """"Что ...?" asks for the object of one event or a possession."""
+    if not re.fullmatch(r"[а-яёa-z0-9\s]+",body):
+        raise IncompleteCard("Спросите об одном поле одного события.")
+    words = body.split()[1:]
+    if len(words)==3 and words[0]=="у" and words[2]=="есть":
+        owner = encoder.noun_list(words[1:2],"gent")
+        if owner:
+            return [f"? h {owner[0]} что"]
+    reading = encoder.clause(words,True)
+    if reading and not reading.joint and len(reading.lines)==1:
+        # Without its object the clause reads as a property of the subject.
+        m = re.fullmatch(r"\? ((?:%\S+ )?)(!?)p (\S+) (\S+)",reading.lines[0])
+        if m:
+            return [f"? {m[1]}{m[2]}r {m[3]} {m[4]} что"]
+    raise IncompleteCard("Уточните событие и его участников.")
+
+
 def parse(encoder, text):
     body = text.rstrip("?!").lower().strip()
+    asked = re.sub(r"^а\s+","",body)
+    if asked.split()[:1]==["что"] and not text.endswith("."):
+        return parse_object(encoder,asked)
     markers = re.findall(r"\b(?:кто|где|когда)\b", body)
     if not markers or not (text.endswith("?") or body.split()[:1]==markers[:1] and not text.endswith(".")):
         return None
@@ -91,5 +114,5 @@ def render(line,morph,calendar):
         elif target=="когда":
             answers.append(moment(value,calendar.get(int(idx),{})))
         else:
-            answers.append(value.replace("+"," и "))
+            answers.append(" и ".join(SPEAKER.get(v,v) for v in value.split("+")))
     return ", ".join(dict.fromkeys(answers))+"\n"

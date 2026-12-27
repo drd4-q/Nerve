@@ -1,7 +1,7 @@
 #include "dialog.h"
 #include <stdlib.h>
 
-typedef enum { POLAR, WHO, WHERE, WHEN } Target;
+typedef enum { POLAR, WHO, WHERE, WHEN, WHAT } Target;
 enum { SUBJECT, VALUE, SLOTS_PER_CARD };
 #define WORDS 64
 typedef struct { int gender; bool plural; char group[WORD]; } Tag;
@@ -150,7 +150,13 @@ static bool parse_turn(Turn *t,char **w,int n) {
         t->target=WHO;
     }
     if(a->kind==RELATION && (!strcmp(w[i],"_") || !word(a->action,w[i++])))return false;
-    return field(t,VALUE,w[i]);
+    if(!field(t,VALUE,w[i]))return false;
+    /* The object is asked for. Only events and possession have one. */
+    if(t->ask && !strcmp(a->value,"что")) {
+        if(t->target || (a->kind!=RELATION && a->kind!=HAS))return false;
+        t->target=WHAT;
+    }
+    return true;
 }
 
 static bool compatible(Tag a,Tag b) {
@@ -276,7 +282,8 @@ static void open_answer(Dialog *d,const Turn *t) {
         const Atom *a=&c->claim;
         if((c->source!=FACT && c->source!=CONDITION) || c->missing ||
            a->kind!=goal->kind || a->neg!=goal->neg ||
-           strcmp(a->action,goal->action) || strcmp(a->value,goal->value) ||
+           strcmp(a->action,goal->action) ||
+           (t->target!=WHAT && strcmp(a->value,goal->value)) ||
            (t->target!=WHO && strcmp(a->subject,goal->subject)))continue;
         Moment at=a->when;
         if((want.date && want.date!=at.date) || (want.part && want.part!=at.part) ||
@@ -286,6 +293,9 @@ static void open_answer(Dialog *d,const Turn *t) {
         if(t->target==WHO) {
             if(!*a->subject || !strcmp(a->subject,"~"))continue;
             strcpy(answer,a->subject);
+        } else if(t->target==WHAT) {
+            if(!*a->value || !strcmp(a->value,"~"))continue;
+            strcpy(answer,a->value);
         } else if(t->target==WHERE) {
             if(!*c->place.relation || !*c->place.object)continue;
             snprintf(answer,2*WORD,"%s:%s",c->place.relation,c->place.object);
@@ -301,7 +311,7 @@ static void open_answer(Dialog *d,const Turn *t) {
         if(r.answer==1 && !r.limited)ids[count++]=id;
     }
     if(!count) { fputs("неизвестно\n",d->out);return; }
-    if(d->wire)fprintf(d->out,"\037answers\t%s\t",t->target==WHO?"кто":t->target==WHERE?"где":"когда");
+    if(d->wire)fprintf(d->out,"\037answers\t%s\t",t->target==WHO?"кто":t->target==WHAT?"что":t->target==WHERE?"где":"когда");
     for(unsigned i=0;i<count;i++) {
         if(d->wire)fprintf(d->out,"%u\t%s%s",ids[i],values[i],i+1<count?"\t":"");
         else fprintf(d->out,"%s%s",i?", ":"",values[i]);

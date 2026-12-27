@@ -8,7 +8,7 @@ HELP = ("Введите фразу или вопрос. Для подтверж�
         "/reset очищает память разговора. /quit завершает диалог.")
 NAME = "nerve"
 SKILLS = ("Я запоминаю факты в этом разговоре, сравниваю предметы и проверяю условия. "
-          "Могу ответить «да», «нет», «неизвестно» и на вопросы «кто», «где», «когда».")
+          "Могу ответить «да», «нет», «неизвестно» и на вопросы «кто», «что», «где», «когда».")
 
 
 def direct_reply(text, morph):
@@ -25,6 +25,13 @@ def direct_reply(text, morph):
     if re.fullmatch(r"(?:а )?что (?:ты |вы )?(?:можешь|умеешь|можете|умеете)"
                     r"(?: делать)?|(?:твои|ваши) возможности",phrase):
         return SKILLS
+    # "Что я сломал?" is a question about facts. "Что мне делать?" is not.
+    if words[0]=="что" or words[:2]==["а","что"]:
+        rest = words[words.index("что")+1:]
+        finite = any(p.tag.POS=="VERB" and "indc" in p.tag
+                     for p in (morph.parse(w)[0] for w in rest))
+        held = len(rest)==3 and rest[0]=="у" and rest[2]=="есть"
+        return None if finite or held else UNSUPPORTED
     # Unsupported question types and requests are not assertions.
     if words[0] in {"как","что","зачем","почему","отчего","сколько"}:
         return UNSUPPORTED

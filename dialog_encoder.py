@@ -718,6 +718,7 @@ class Draft:
     bound: list = field(default_factory=list)
     links: list = field(default_factory=list)
     ambiguous: timing.AmbiguousHour = None
+    quiet: bool = False
 
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
@@ -769,6 +770,8 @@ class Draft:
         self.show()
 
     def show(self):
+        if self.quiet and not self.editing and not self.joint:
+            return
         if not self.editing:
             if self.joint:
                 print("Они действовали каждый по отдельности или вместе? Ответьте «каждый» или «вместе».")
@@ -912,8 +915,9 @@ def tag_fields(line, encoder):
 
 
 class Session:
-    def __init__(self, backend):
+    def __init__(self, backend, auto=False):
         self.backend = backend
+        self.auto = auto  # answer questions without asking "Подтвердить?"
         self.encoder = None
         self.guard = None
         self.reset()
@@ -1217,8 +1221,13 @@ class Session:
             self.gap = True
             print(UNSUPPORTED)
             return
+        # A question changes nothing in memory, so it needs no approval.
+        self.draft.quiet = (self.auto and not self.draft.joint and
+                            bool(self.draft.lines) and self.draft.lines[0].startswith("? "))
         try:
             self.draft.preview(self.backend, self.draft.lines)
+            if self.draft.quiet:
+                self.confirm()
         except IncompleteCard as error:
             self.reject(error)
         except ValueError as error:
@@ -1233,7 +1242,7 @@ class Session:
 
 def main():
     backend = Backend(sys.argv[1], "--trace" in sys.argv[2:])
-    session = Session(backend)
+    session = Session(backend, auto=sys.stdin.isatty())
     if sys.stdin.isatty():
         print("Введите фразу или /help. Выход /quit.")
     try:

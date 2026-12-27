@@ -28,3 +28,4 @@ test-encoder: nerve
 	"$(HOME)/ds/.venv/bin/python" -B tests/rejected_turn.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/item_forms.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/terminal_dialog.py
+	"$(HOME)/ds/.venv/bin/python" -B tests/what_questions.py
