@@ -10,6 +10,7 @@ from pathlib import Path
 
 import dialog_time as timing
 import dialog_open
+import dialog_events
 from dialog_ui import HELP, UNSUPPORTED, direct_reply, plain_result
 from dialog_gap import Clarification
 from dialog_conditions import bind_rule, compile_rule
@@ -307,6 +308,11 @@ class Encoder:
     def clause(self, words, question, prior=None):
         if not words:
             return None
+        special = (dialog_events.passive(self,words,question) or
+                   dialog_events.complements(self,words,question,prior))
+        if special:
+            fields = special.split()
+            return Reading([special],actors=[fields[2+int(fields[1].startswith("%"))]])
         site = self.place_phrase(words)
         if site:
             located = self.at_place(question,prior,site)
@@ -513,6 +519,9 @@ class Encoder:
         dated = self.dated_draft(text,previous)
         if dated:
             return dated
+        pair = dialog_events.gerund(self,text,Reading([],actors=["_"]))
+        if pair:
+            return Draft(text,previous,pair)
         opened = dialog_open.parse(self,text)
         if opened:
             return Draft(text,previous if PRONOUN.search(text) else "",opened)
@@ -577,6 +586,7 @@ class Backend:
         self.child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       text=True, encoding="utf-8")
         self.trace = trace
+        self.event = 0
         self.waiting = False
         import pymorphy3
         self.keys = PredicateKeys(pymorphy3.MorphAnalyzer())
@@ -639,6 +649,7 @@ class Backend:
         # including for directly typed cards in the encoder interface.
         original = line
         if line=="/reset":
+            self.event = 0
             self.rule_phrases.clear()
             self.surface.clear()
             self.calendar.clear()
@@ -655,6 +666,10 @@ class Backend:
             self.saved_state = None
         if line.startswith(("+ ","? ")):
             line = self.keys.command(line)
+            if re.fullmatch(r"\? когда r \S+ (?:сделать|делать) это",line):
+                fields = line.split()
+                fields[-2] = "event/"+str(self.event)
+                line = " ".join(fields)
         self.child.stdin.write(line+"\n")
         self.child.stdin.flush()
         output, applied = [], []
@@ -931,6 +946,10 @@ class Session:
         self.history = {}
         self.previous = ""
 
+    def mark_gap(self):
+        self.gap = True
+        self.backend.event = 0
+
     def check_gap(self, commands, manual=False):
         if not self.gap:
             return False
@@ -945,13 +964,13 @@ class Session:
         d.error(error)
         if not d.editing and not d.ambiguous:
             # An unsupported phrase must not consume the next utterance as an edit.
-            self.gap = True
+            self.mark_gap()
             self.rejected,self.draft = d,None
 
     def cancel(self):
         current = self.resolving or self.draft
         if current:
-            self.gap = True
+            self.mark_gap()
             current.editing = False
             self.rejected = current
         self.clarifying = self.resolving = self.draft = None
@@ -977,6 +996,10 @@ class Session:
             print("Сначала выберите «каждый» или «вместе».")
             return
         commands = resolved or d.bound or d.lines
+        if not resolved and any("grnd/" in x for x in commands) and any(" _ " in x for x in commands):
+            self.clarifying = Clarification(commands.copy(),actor=True)
+            self.clarifying.prompt(self.backend.keys.morph)
+            return
         if not resolved and self.check_gap(commands):
             return
         multi = len(d.lines)>1
@@ -991,7 +1014,7 @@ class Session:
                 print(out, end="")
                 return
             if len(records)!=1:
-                self.gap = True
+                self.mark_gap()
                 if multi:
                     self.backend.send("/rollback")
                     print("Набор не принят. Уточните поля всех карточек." if d.editing else "Уточните участников каждого действия отдельно.")
@@ -1014,6 +1037,8 @@ class Session:
         self.gap = False
         self.previous = d.text
         self.last = d
+        if d.applied and d.applied[0][0]:
+            self.backend.event = dialog_events.focus(d,self.backend.keys.morph)
         for i,_ in d.applied:
             if i:
                 self.history[i] = d
@@ -1067,6 +1092,8 @@ class Session:
                     self.accepted(target)
                     return
         if records:
+            if records[0][0]:
+                self.backend.event = 0
             self.gap = False
             self.last = None
             self.previous = ""
@@ -1153,7 +1180,7 @@ class Session:
                         self.draft.error(self.draft.ambiguous)
                         return
                 if not self.draft.ambiguous:
-                    self.gap = True
+                    self.mark_gap()
                 self.draft = None
                 self.handle(line)
             elif not self.draft.editing:
@@ -1176,7 +1203,7 @@ class Session:
                 try:
                     self.guard.check("",[line])
                 except IncompleteCard as error:
-                    self.gap = True
+                    self.mark_gap()
                     print(error, "Уточните карточку и введите её заново.")
                     return
                 if self.check_gap([line],manual=True):
@@ -1208,19 +1235,19 @@ class Session:
             self.reject(error)
             return
         except SeparateGroups:
-            self.gap = True
+            self.mark_gap()
             print("Разделите действия двух групп на две фразы.")
             return
         except TooManyCards as error:
-            self.gap = True
+            self.mark_gap()
             print("Слишком много действий. Разделите фразу.")
             return
         except ValueError:
-            self.gap = True
+            self.mark_gap()
             print(UNSUPPORTED)
             return
         except (IndexError, AssertionError, RuntimeError) as error:
-            self.gap = True
+            self.mark_gap()
             print(UNSUPPORTED)
             return
         # A question changes nothing in memory, so it needs no approval.

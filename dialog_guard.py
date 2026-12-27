@@ -37,7 +37,7 @@ def fields(lines):
                 if item[1:].isdigit():
                     times.add(int(item[1:]))
             elif item.startswith("%"):
-                place = tuple(item[1:].split(":"))
+                place = tuple(item[1:].split(":")[:2])
             elif item.startswith("R:"):
                 speakers.append(item[2:])
             elif item not in ("if","U","&",">","где","когда"):
@@ -122,10 +122,22 @@ class CardGuard:
             covered.update(subject+action+value)
             if a.place:
                 relation,location = a.place
-                target = self.form(location.lower())[0]
-                if text and not any(
+                target = self.form(location)[0]
+                if relation=="datv":
+                    matches = any(p.tag.POS in ("NOUN","NPRO") and p.tag.case=="datv"
+                                  and p.normal_form.replace("ё","е")==target
+                                  for w in tokens for p in self.morph.parse(w))
+                elif relation.endswith("/acc"):
+                    matches = any(w==relation.split("/")[0] and
+                                  any(p.tag.POS in ("NOUN","NPRO") and p.tag.case=="accs"
+                                      and p.normal_form.replace("ё","е")==target
+                                      for p in self.morph.parse(tokens[i+1]))
+                                  for i,w in enumerate(tokens[:-1]))
+                else:
+                    matches = any(
                         self.form(w)[0]==relation and (source[i+1]==target or target in self.noun_lemmas(tokens[i+1]))
-                        for i,w in enumerate(tokens[:-1])):
+                        for i,w in enumerate(tokens[:-1]))
+                if text and not matches:
                     problems.append(f"Не совпадает место «{relation} {location}».")
                 for part in a.place:
                     covered.update(self.keys(part))

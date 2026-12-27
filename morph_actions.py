@@ -45,6 +45,14 @@ class PredicateKeys:
 
     def action(self, token, kind):
         head,*tail = token.split("/")
+        if head=="grnd" and len(tail)==1:
+            return next((p.normal_form for p in self.morph.parse(tail[0])
+                         if p.is_known and p.tag.POS=="GRND"),token)
+        if len(tail)==1 and kind=="p":
+            copula = next((p for p in self.morph.parse(head) if p.tag.POS=="VERB"
+                           and p.normal_form=="быть"),None)
+            if copula and self.base(tail[0]).startswith("pass/"):
+                return ("fut/" if copula.tag.tense=="futr" else "")+self.base(tail[0])
         if head in ("cmp","pass","fut","when","upon"):
             return token
         comp = comparative(self.morph,head) if kind=="r" else None

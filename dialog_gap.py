@@ -7,6 +7,7 @@ from dialog_guard import PRONOUN
 class Clarification:
     commands: list
     manual: bool = False
+    actor: bool = False
 
     def next_slot(self, morph):
         # Only free references reach here. Local links inside a rule are
@@ -14,6 +15,10 @@ class Clarification:
         for i,cmd in enumerate(self.commands):
             for j,field in enumerate(cmd.split()):
                 word = field.partition(":")[0].casefold()
+                if word=="_" and self.actor:
+                    return i,j,word
+                if field.startswith("%"):
+                    word = field.partition(":")[2].casefold()
                 if PRONOUN.fullmatch(word) and any(
                         p.tag.POS=="NPRO" and p.normal_form in ("он","она","оно","они")
                         for p in morph.parse(word)):
@@ -24,6 +29,9 @@ class Clarification:
         slot = self.next_slot(morph)
         if not slot:
             return False
+        if slot[2]=="_":
+            print("Кто совершил оба действия?")
+            return True
         print(f"Кто: о ком речь («{slot[2]}»)?")
         return True
 
@@ -31,10 +39,10 @@ class Clarification:
         morph = backend.keys.morph
         i,j,word = self.next_slot(morph)
         name = line.removeprefix("=").strip().rstrip(".")
-        if (name.casefold() in {"да","нет","неизвестно"} or PRONOUN.fullmatch(name)
+        if (name.casefold() in {"да","нет","неизвестно"} or (PRONOUN.fullmatch(name) and name.casefold() not in ("я","ты","мы","вы"))
                 or not re.fullmatch(r"[^\W\d_]+(?:[-+][^\W\d_]+)*",name)):
             return False
-        if name.isalpha() and not any(p.tag.POS=="NOUN" for p in morph.parse(name)):
+        if name.isalpha() and not PRONOUN.fullmatch(name) and not any(p.tag.POS=="NOUN" for p in morph.parse(name)):
             return False
         if encoder:
             nouns = encoder.noun_list([name.lower()],"nomn")
@@ -43,7 +51,13 @@ class Clarification:
         updated = self.commands.copy()
         for k in range(i,len(updated)):
             fields = updated[k].split()
-            if j<len(fields) and fields[j].partition(":")[0].casefold()==word:
+            if word=="_" and self.actor and "_" in fields:
+                fields[fields.index("_")] = name
+                updated[k] = " ".join(fields)
+            elif j<len(fields) and fields[j].startswith("%") and fields[j].partition(":")[2].casefold()==word:
+                fields[j] = fields[j].partition(":")[0]+":"+name.partition(":")[0]
+                updated[k] = " ".join(fields)
+            elif j<len(fields) and fields[j].partition(":")[0].casefold()==word:
                 fields[j] = name
                 updated[k] = " ".join(fields)
         try:

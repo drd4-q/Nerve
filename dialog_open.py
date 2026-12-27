@@ -2,6 +2,7 @@
 import re
 
 import dialog_time as timing
+import dialog_events
 from dialog_time import IncompleteCard
 
 TARGETS = {"кто", "где", "когда", "что"}
@@ -20,6 +21,9 @@ def parse_object(encoder, body):
         owner = encoder.noun_list(words[1:2],"gent")
         if owner:
             return [f"? h {owner[0]} что"]
+    special = dialog_events.complements(encoder,["что"]+words,True)
+    if special:
+        return [special]
     reading = encoder.clause(words,True)
     if reading and not reading.joint and len(reading.lines)==1:
         # Without its object the clause reads as a property of the subject.
@@ -43,6 +47,8 @@ def parse(encoder, text):
     words = body.split()
     if target!="кто":
         words.remove(target)
+    if target=="когда" and (event:=dialog_events.reference(encoder,words)):
+        return [event]
     reading = encoder.clause(words,True)
     if not reading and target=="где" and len(words)==1:
         # A bare request for a location corresponds to a locative existential.
@@ -63,7 +69,8 @@ def parse(encoder, text):
 
 def place(raw, morph):
     prep, noun = raw.split(":",1)
-    case = CASES.get(prep)
+    prep,_,role = prep.partition("/")
+    case = "accs" if role=="acc" else CASES.get(prep)
     if case:
         form = next((p for p in morph.parse(noun) if p.tag.POS=="NOUN"
                      and p.normal_form==noun.lower() and p.is_known),None)

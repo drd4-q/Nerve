@@ -88,6 +88,40 @@ static bool occurrence(const Memory *m,const Facts *f,Id id,Atom goal,FactScope 
     return same_atom(*a,goal) && facts_in_scope(f,m,id,scope) && !disputed(m,f,id,scope);
 }
 
+bool directed_role(const Place *place) {
+    const char *suffix=strchr(place->relation,'/');
+    return !strcmp(place->relation,"datv") || (suffix && !strcmp(suffix,"/acc"));
+}
+
+bool passive_match(const Atom *goal,const Atom *active) {
+    return goal->kind==PROPERTY && !goal->neg && !strncmp(goal->value,"pass/",5) &&
+           active->kind==RELATION && !active->neg && !strcmp(active->value,goal->subject) &&
+           !strcmp(active->action,goal->value+5);
+}
+
+/* Drop a target or the agent only for an actual positive occurrence.
+   Keep its time, ordinary location and evidence checks intact. */
+static Path projection(const Memory *m,const Facts *f,Atom goal,FactScope scope) {
+    Path none={0};
+    if(goal.neg || (goal.kind!=RELATION &&
+       (goal.kind!=PROPERTY || strncmp(goal.value,"pass/",5))))return none;
+    for(Id id=1;id<=m->count;id++) {
+        const Card *c=memory_get(m,id);
+        Atom a=c->claim;
+        if(a.kind!=RELATION || a.neg || c->source!=FACT)continue;
+        FactScope local=scope;
+        bool drop=!*scope.place->relation && directed_role(&c->place);
+        if(drop)local.place=&c->place;
+        Atom full=a;
+        full.when=goal.when;
+        if(!passive_match(&goal,&a) && !(drop && same_key(goal,full)))continue;
+        if((facts_in_scope(f,m,id,local) && !disputed(m,f,id,local)) ||
+           occurrence(m,f,id,full,local))
+            return (Path){.n=1,.ids={id}};
+    }
+    return none;
+}
+
 /* Compare two explicitly clocked, unique events, never a forecast, a
    reported event, a different action, or one of several possible runs. */
 static Path clock_order(const Memory *m,const Facts *f,const Atom *g,FactScope scope) {
@@ -293,6 +327,7 @@ static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
                 path=(Path){.n=1,.ids={j}};
                 break;
             }
+            if(!path.n)path=projection(m,f,cur.goal,scope);
             if(!path.n)path=clock_order(m,f,&cur.goal,scope);
             if(!path.n && (cur.goal.kind==RELATION ||
                            (cur.goal.kind==PROPERTY && *q.place.relation)))
