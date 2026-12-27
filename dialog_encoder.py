@@ -10,6 +10,7 @@ from pathlib import Path
 
 import dialog_time as timing
 import dialog_open
+from dialog_ui import HELP, UNSUPPORTED, direct_reply, plain_result
 from dialog_gap import Clarification
 from dialog_conditions import bind_rule, compile_rule
 from morph_actions import PredicateKeys, comparative, person_name, item_noun
@@ -23,10 +24,6 @@ KINDS = ("PROPERTY", "MEMBER", "HAS", "RELATION", "SAID", "SUBSET", "EXCLUDES")
 SOURCES = ("FACT", "RUMOR", "REPORT", "CONDITION")
 CODES = dict(zip(KINDS, "pmhrsbx"))
 REPLACE = re.compile(r"нет,\s+не\s+([^,\s]+),?\s+а\s+(\S+?)\.?$", re.I)
-HELP = ("Введите фразу или вопрос. Проверьте карточку и ответьте «да» или «нет».\n"
-        "Для исправления введите карточку целиком (+ p Дима ушёл или ? h Маша ключ),\n"
-        "либо ! старое новое. После отказа доступно /edit + p Дима ушёл.\n"
-        "До 12 карточек через точку с запятой. Для группы выберите «каждый» или «вместе». /cancel, /reset, /quit.")
 
 
 class TooManyCards(ValueError):
@@ -577,6 +574,7 @@ class Backend:
         args = [exe, "dialog", "--wire"] + (["--trace"] if trace else [])
         self.child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       text=True, encoding="utf-8")
+        self.trace = trace
         self.waiting = False
         import pymorphy3
         self.keys = PredicateKeys(pymorphy3.MorphAnalyzer())
@@ -692,7 +690,7 @@ class Backend:
             if len(cmd.encode())>=2047:
                 raise ValueError("Слишком длинная карточка.")
             canonical = self.keys.command(cmd)
-            if ("<?>" in cmd or self.send("/check " + cmd)[0].strip()!="OK" or
+            if (any(mark in cmd for mark in ("<?>","<turn>","<null>")) or self.send("/check " + cmd)[0].strip()!="OK" or
                     (canonical!=cmd and self.send("/check " + canonical)[0].strip()!="OK")):
                 raise ValueError(f"Проверьте тип и поля карточки №{i}.")
 
@@ -711,6 +709,8 @@ class Draft:
     applied: list = field(default_factory=list)
     saved_id: str = ""
     example: str = ""
+    editing: bool = False
+    failure: ValueError | str | None = None
     blocked: bool = False
     joint: list = field(default_factory=list)
     guard: CardGuard = None
@@ -722,6 +722,10 @@ class Draft:
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
         self.blocked = True
+        self.failure = message
+        if not self.editing and not isinstance(message,timing.AmbiguousHour):
+            print(UNSUPPORTED)
+            return
         if isinstance(message, IncompleteCard):
             if isinstance(message,timing.AmbiguousHour):
                 self.ambiguous = message
@@ -759,11 +763,18 @@ class Draft:
         self.links = links
         if not self.example or edited:
             self.example = " ; ".join(lines)
+        self.failure = None
         self.blocked = False
         self.edited |= edited
         self.show()
 
     def show(self):
+        if not self.editing:
+            if self.joint:
+                print("Они действовали каждый по отдельности или вместе? Ответьте «каждый» или «вместе».")
+            else:
+                print("Подтвердить? да / нет  ·  /edit для проверки")
+            return
         if self.joint:
             print("Как понимать общее действие?")
             print(f"1 — каждый по отдельности ({len(self.lines)})")
@@ -884,7 +895,7 @@ class Draft:
             if f.write(raw)!=len(raw):
                 raise OSError("Неполная запись.")
         self.saved_id = row["id"]
-        print("Исправление сохранено в", target)
+        print("Исправление сохранено.")
 
 
 def tag_fields(line, encoder):
@@ -923,10 +934,38 @@ class Session:
         self.clarifying = pending
         return True
 
+    def reject(self, error):
+        d = self.draft
+        d.error(error)
+        if not d.editing and not d.ambiguous:
+            # An unsupported phrase must not consume the next utterance as an edit.
+            self.gap = True
+            self.rejected,self.draft = d,None
+
+    def cancel(self):
+        current = self.resolving or self.draft
+        if current:
+            self.gap = True
+            current.editing = False
+            self.rejected = current
+        self.clarifying = self.resolving = self.draft = None
+        out,_ = self.backend.send("/cancel")
+        print(out,end="")
+        if current:
+            print("Отменено.")
+
+    def display(self, out, draft):
+        if draft and not draft.editing and not self.backend.trace:
+            out = plain_result(out)
+        print(out,end="")
+
     def confirm(self, resolved=None):
         d = self.draft
         if d.blocked:
-            d.error(IncompleteCard(d.clarification) if d.clarification else "Сначала исправьте карточку.")
+            if d.ambiguous:
+                d.error(d.ambiguous)
+            else:
+                self.reject(IncompleteCard(d.clarification) if d.clarification else "Сначала исправьте карточку.")
             return
         if d.joint:
             print("Сначала выберите «каждый» или «вместе».")
@@ -949,20 +988,20 @@ class Session:
                 self.gap = True
                 if multi:
                     self.backend.send("/rollback")
-                    print("Набор не принят. Уточните поля всех карточек.")
+                    print("Набор не принят. Уточните поля всех карточек." if d.editing else "Уточните участников каждого действия отдельно.")
                 else:
-                    print(out,end="")
+                    self.display(out,d)
                     if out.strip()=="неизвестно":
                         self.rejected,self.draft=d,None
                 return
             if multi and cmd.startswith("?"):
-                out = cmd + " → " + out
+                out = (cmd+" → " if d.editing else str(len(messages)+1)+". ") + out
             messages.append(out)
             d.applied.extend(records)
         if multi:
             self.backend.send("/commit")
         self.draft = None
-        print("".join(messages),end="")
+        self.display("".join(messages),d)
         self.accepted(d)
 
     def accepted(self, d):
@@ -977,7 +1016,7 @@ class Session:
             try:
                 d.save()
             except (OSError,ValueError) as error:
-                print("Карточка принята. Исправление не записано.",error)
+                print("Ответ принят. Исправление не записано.",error)
 
     def manual(self, line, correction):
         was_waiting = self.backend.waiting
@@ -1001,7 +1040,7 @@ class Session:
                     new = self.encoder.noun(new)
                 line = " ".join(["!"]+([] if m else fields[1:-2])+[old,new])
         out, records = self.backend.send(line)
-        print(out,end="")
+        self.display(out,self.resolving if was_waiting else target if correction else None)
         if was_waiting:
             if not self.backend.waiting:
                 d,self.resolving = self.resolving,None
@@ -1027,28 +1066,31 @@ class Session:
             self.previous = ""
 
     def handle(self, line):
-        if not line:
-            return
-        if any(ord(c)<32 for c in line) or len(line.encode())>=2047:
-            if self.draft:
-                self.draft.error("Слишком длинная строка или управляющий символ.")
-            else:
-                print("Ошибка: слишком длинная строка или управляющий символ")
+        line = line.strip()
+        if line=="/quit":
+            return False
+        if line=="/reset":
+            self.reset()
+            out,_ = self.backend.send(line)
+            print(out,end="")
             return
         if line=="/help":
             print(HELP)
             return
-        if line in ("/reset","/cancel"):
-            if line=="/reset":
-                self.reset()
-            else:
-                if self.resolving or self.draft:
-                    self.gap = True
-                self.clarifying = None
-                self.resolving = self.draft = self.rejected = None
-            out,_ = self.backend.send(line)
-            print(out,end="")
+        pending = self.draft or self.clarifying or self.resolving or self.backend.waiting
+        if line=="/cancel" or not line or (pending and line.casefold().rstrip(".!") in ("нет","н","no","n")):
+            self.cancel()
             return
+        if any(ord(c)<32 for c in line) or len(line.encode())>=2047:
+            if self.draft:
+                self.reject("Слишком длинная строка или управляющий символ.")
+            else:
+                print(UNSUPPORTED)
+            return
+        if line=="/edit" and (self.resolving or self.clarifying):
+            self.backend.send("/cancel")
+            self.draft = self.resolving or self.draft
+            self.resolving = self.clarifying = None
         if self.clarifying:
             pending = self.clarifying
             if not pending.answer(line,self.backend,self.encoder):
@@ -1075,11 +1117,12 @@ class Session:
             if not self.draft:
                 self.draft,self.rejected=self.rejected,None
             if not self.draft:
-                print("Нет карточки для исправления.")
+                print("Пока нечего исправлять.")
                 return
+            self.draft.editing = True
             if line=="/edit":
                 if self.draft.blocked:
-                    self.draft.error("Сначала исправьте карточку.")
+                    self.draft.error(self.draft.failure or "Сначала исправьте карточку.")
                 else:
                     self.draft.show()
                 return
@@ -1090,13 +1133,9 @@ class Session:
                 try:
                     self.draft.select(reply in ("2","вместе"), self.backend)
                 except ValueError as error:
-                    self.draft.error(error)
+                    self.reject(error)
             elif reply in ("да","д","yes","y","ок"):
                 self.confirm()
-            elif line.casefold() in ("нет","н","no","n"):
-                self.gap = True
-                self.rejected,self.draft=self.draft,None
-                print("Отклонено. Для исправления введите /edit и карточку.")
             elif self.draft.clarification and not correction and not line.startswith(("+","?","!","/")):
                 # A clarification is a fresh utterance. The rejected reading
                 # has never touched dialogue memory or the correction journal.
@@ -1111,13 +1150,18 @@ class Session:
                     self.gap = True
                 self.draft = None
                 self.handle(line)
+            elif not self.draft.editing:
+                print("Ответьте «да» или «нет». Для исправления введите /edit.")
             else:
                 try:
                     self.draft.edit(line,self.encoder,self.backend)
                 except ValueError as error:
-                    self.draft.error(error)
+                    self.reject(error)
             return
         self.rejected = None
+        if line in ("+","?","=","!"):
+            print(UNSUPPORTED)
+            return
         if line.split()[0] in ("+","?","!","=") or correction:
             if line.split()[0] in ("+","?") and self.backend.send("/check "+line)[0].strip()=="OK":
                 if self.guard is None:
@@ -1136,9 +1180,11 @@ class Session:
         if line.startswith("/") or line.casefold() in ("да","нет"):
             print("Введите фразу или /help.")
             return
+        reply = direct_reply(line,self.backend.keys.morph)
+        if reply:
+            print(reply)
+            return
         if self.encoder is None:
-            if sys.stdin.isatty():
-                print("Загружаю локальный RuBERT…")
             try:
                 self.encoder = Encoder()
             except (ImportError,OSError,RuntimeError) as error:
@@ -1153,28 +1199,28 @@ class Session:
             if self.guard is None:
                 self.guard = CardGuard(self.encoder.morph)
             self.draft = Draft(line,"",[],guard=self.guard)
-            self.draft.error(error)
+            self.reject(error)
             return
         except SeparateGroups:
             self.gap = True
-            print("Две разные группы. Введите каждую часть отдельно.")
+            print("Разделите действия двух групп на две фразы.")
             return
         except TooManyCards as error:
             self.gap = True
-            print(f"Получается {error.args[0]} карточек. Максимум {MAX_CARDS}. Разделите фразу.")
+            print("Слишком много действий. Разделите фразу.")
             return
         except ValueError:
             self.gap = True
-            print("Слишком длинная фраза для encoder. Разделите её.")
+            print(UNSUPPORTED)
             return
         except (IndexError, AssertionError, RuntimeError) as error:
             self.gap = True
-            print("Encoder не смог разобрать фразу.", error)
+            print(UNSUPPORTED)
             return
         try:
             self.draft.preview(self.backend, self.draft.lines)
         except IncompleteCard as error:
-            self.draft.error(error)
+            self.reject(error)
         except ValueError as error:
             hint = self.encoder.example(line)
             try:
@@ -1182,7 +1228,7 @@ class Session:
             except ValueError:
                 hint = ""
             self.draft.example = hint
-            self.draft.error(error)
+            self.reject(error)
 
 
 def main():
@@ -1193,9 +1239,8 @@ def main():
     try:
         for s in sys.stdin:
             line = s.strip()
-            if line=="/quit":
+            if session.handle(line) is False:
                 break
-            session.handle(line)
     except KeyboardInterrupt:
         pass
     except (BrokenPipeError,RuntimeError) as error:

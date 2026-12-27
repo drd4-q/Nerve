@@ -1,0 +1,58 @@
+"""Conversation-level answers and presentation, independent of model weights."""
+import re
+
+UNSUPPORTED = "Этого я пока не умею."
+HELP = ("Введите фразу или вопрос. Для подтверждения ответьте «да».\n"
+        "Посмотреть и исправить разбор можно командой /edit.\n"
+        "«Нет», пустая строка или /cancel отменяют текущий запрос.\n"
+        "/reset очищает память разговора. /quit завершает диалог.")
+NAME = "nerve"
+SKILLS = ("Я запоминаю факты в этом разговоре, сравниваю предметы и проверяю условия. "
+          "Могу ответить «да», «нет», «неизвестно» и на вопросы «кто», «где», «когда».")
+
+
+def direct_reply(text, morph):
+    """Keep self-description and unsupported intents out of fact memory."""
+    words = re.findall(r"[^\W\d_]+",text.casefold())
+    phrase = " ".join(words)
+    if not words:
+        return UNSUPPORTED
+    if re.fullmatch(r"(?:а )?(?:(?:как (?:тебя|вас)|(?:тебя|вас) как) (?:зовут|звать)|"
+                    r"как (?:зовут|звать) (?:тебя|вас)|"
+                    r"(?:какое |назови )?(?:у тебя |у вас |твоё |твое |ваше )имя|"
+                    r"как (?:твоё|твое|ваше) имя|представься|кто ты)",phrase):
+        return f"Меня зовут {NAME}."
+    if re.fullmatch(r"(?:а )?что (?:ты |вы )?(?:можешь|умеешь|можете|умеете)"
+                    r"(?: делать)?|(?:твои|ваши) возможности",phrase):
+        return SKILLS
+    # Unsupported question types and requests are not assertions.
+    if words[0] in {"как","что","зачем","почему","отчего","сколько"}:
+        return UNSUPPORTED
+    first = morph.parse(words[0])[0]
+    if first.tag.POS=="VERB" and ("impr" in first.tag or
+            (first.tag.person=="1per" and not {"я","мы"}.intersection(words))):
+        return UNSUPPORTED
+    if len(words)==2 and first.tag.POS=="ADJF" and morph.parse(words[1])[0].tag.POS=="NOUN":
+        return UNSUPPORTED
+    if not any(p.is_known and p.tag.POS in {"NOUN","VERB","ADJS","ADJF","PRTS","COMP","INFN"}
+               for w in words for p in morph.parse(w)):
+        return UNSUPPORTED
+    return None
+
+
+def plain_result(out):
+    """Turn protocol acknowledgements and unproven premises into readable replies."""
+    if re.fullmatch(r"(?:#\d+\s*)+",out):
+        return "Запомнил.\n"
+    if out.startswith(("Ошибка:", "Память заполнена")):
+        return "Не удалось сохранить фразу.\n"
+    def missing(match):
+        neg,kind,subject,predicate = match.groups()
+        if kind=="h":
+            claim = f"{subject} {'не ' if neg else ''}имеет {predicate}"
+        elif kind=="m":
+            claim = f"{subject} — {'не ' if neg else ''}{predicate}"
+        else:
+            claim = f"{subject} {'не ' if neg else ''}{predicate}"
+        return "Не удалось подтвердить утверждение «"+claim+"»."
+    return re.sub(r"(?m)^Не доказано: (?:@\S+ )?(!?)([pmhr]) (\S+) (.+)$",missing,out)

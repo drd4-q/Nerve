@@ -21,6 +21,8 @@ def turn(phrase,expected):
     global count
     draft = say(phrase)
     assert "Подтвердить?" in draft,(phrase,draft)
+    if expected.startswith("#"):
+        assert "Карточка" in say("/edit")
     reply = say("да")
     assert reply==expected,(phrase,draft,reply,expected)
     count += 1

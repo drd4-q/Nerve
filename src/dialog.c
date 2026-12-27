@@ -571,6 +571,8 @@ int dialog_run(Engine *engine,FILE *in,FILE *out,bool trace,bool wire) {
                 w[n++]=s;
             if(preview) {
                 fputs(valid_draft(w,n)?"OK\n":"INVALID\n",out);
+            } else if(!wire && d.waiting && (!n || (n==1 && (!strcmp(*w,"нет") || !strcmp(*w,"Нет"))))) {
+                d.waiting=false;
             } else if(!n)continue;
             else if(n==1 && !strcmp(*w,"/quit"))break;
             else if(wire && n==1 && !strcmp(*w,"/begin") && !saved && !d.waiting) {

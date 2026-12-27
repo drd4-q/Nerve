@@ -74,13 +74,15 @@ with tempfile.TemporaryDirectory() as tmp:
         return out.getvalue()
 
     try:
-        for line in ("Ночью маяк горит.", "да", "+ p маяк горит", "да"):
+        assert say("Ночью маяк горит.").strip()==dialog.UNSUPPORTED
+        for line in ("/edit", "да", "+ p маяк горит", "да"):
             response = say(line)
             assert "ночью" in response and "Уточните" in response, response
         assert not session.history and not list(Path(tmp).iterdir())
         assert "Подтвердить?" in say("Маяк горит.")
-        assert say("да").strip()=="#1"
-        assert "ночью" in say("Ночью маяк горит?")
+        assert say("да").strip()=="Запомнил." and 1 in session.history
+        assert say("Ночью маяк горит?").strip()==dialog.UNSUPPORTED
+        assert "ночью" in say("/edit")
         assert "Уточните" in say("да")
         say("нет")
         assert "Совпали" in say("+ p вода:ж воды")

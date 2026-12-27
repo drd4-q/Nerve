@@ -22,7 +22,7 @@ def say(text):
 def turn(text,expected,link=None):
     global answers
     draft = say(text)
-    assert "Подтвердить?" in draft and (not link or link in draft),(text,draft)
+    assert "Подтвердить?" in draft and (not link or link in say("/edit")),(text,draft)
     result = say("да")
     assert result.splitlines()[0]==expected, (text,draft,result,expected)
     answers += expected in ("да","нет","неизвестно")
@@ -30,7 +30,8 @@ def turn(text,expected,link=None):
 
 def blocked(text,which):
     global refusals
-    reply = say(text)
+    assert say(text)==dialog.UNSUPPORTED,text
+    reply = say("/edit")
     assert which in reply and "Уточните" in reply and "Подтвердить?" not in reply,(text,reply)
     assert "Уточните" in say("да")
     say("нет")

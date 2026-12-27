@@ -26,7 +26,9 @@ def say(text):
 def turn(text,expected,hint=""):
     global answers
     draft=say(text)
-    assert "Подтвердить?" in draft and hint in draft,(text,draft)
+    assert "Подтвердить?" in draft and "@" not in draft,(text,draft)
+    if hint:
+        assert hint in say("/edit"),(text,hint)
     output=say("да")
     assert output.splitlines()[0]==expected,(text,draft,output,expected)
     answers += not expected.startswith("#")
@@ -35,6 +37,8 @@ def turn(text,expected,hint=""):
 def refuse(text):
     global refusals
     result=say(text)
+    if result.strip()==d.UNSUPPORTED:
+        result=say("/edit")
     assert "Уточните" in result and "Подтвердить?" not in result,(text,result)
     assert "Уточните" in say("да")
     say("нет")
@@ -71,7 +75,8 @@ try:
         turn("Врач работает?", "да")
         prompt=say("Сегодня врач работает в восемь.")
         assert "08:00" in prompt and "20:00" in prompt and "Подтвердить" not in prompt
-        assert "@2024-03-01/вечер/20:00" in say("вечером")
+        assert "Подтвердить?" in say("вечером")
+        assert "@2024-03-01/вечер/20:00" in say("/edit")
         assert say("да").strip()=="#2"
         card=s.history[2].applied[0][1]
         assert card["when"]==dict(date="2024-03-01",part="вечер",clock="20:00")
@@ -116,7 +121,8 @@ try:
         say("/reset")
         prompt=say("Если в восемь маяк горит, то ночью порт открыт.")
         assert "08:00" in prompt and "20:00" in prompt
-        assert "@-/утро/08:00" in say("08:00")
+        assert "Подтвердить?" in say("08:00")
+        assert "@-/утро/08:00" in say("/edit")
         assert say("да").strip()=="#1"
         turn("В 20:00 маяк горит.", "#2")
         turn("Порт открыт ночью?", "неизвестно")
