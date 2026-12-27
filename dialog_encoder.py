@@ -483,10 +483,12 @@ class Encoder:
         parts = [timing.extract(t,self.morph) for t in timing.segments(text)]
         if not any(when for _,when in parts):
             return None
-        question = text.endswith("?")
+        # A question word at the start makes it a question even without "?".
+        question = text.endswith("?") or bool(not text.endswith(".") and
+            re.match(r"(?:а\s+)?(?:что|кто|где|когда)\b",parts[0][0].strip().lower()))
         lines,joint = [],[]
         for raw,when in parts:
-            clause = raw.strip(" .!?")+("?" if question else ".")
+            clause = raw.strip(" .!?,")+("?" if question else ".")
             # An omitted predicate in a parallel clause may be copied only
             # from a single positive unary event. Never copy its time.
             actors = self.noun_list(raw.strip(" .!?").lower().split(),"nomn") if lines else []

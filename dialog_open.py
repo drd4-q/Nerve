@@ -30,7 +30,7 @@ def parse_object(encoder, body):
 
 
 def parse(encoder, text):
-    body = text.rstrip("?!").lower().strip()
+    body = text.rstrip("?!, ").lower().strip()
     asked = re.sub(r"^а\s+","",body)
     if asked.split()[:1]==["что"] and not text.endswith("."):
         return parse_object(encoder,asked)
