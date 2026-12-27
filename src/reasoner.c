@@ -88,11 +88,6 @@ static bool occurrence(const Memory *m,const Facts *f,Id id,Atom goal,FactScope 
     return same_atom(*a,goal) && facts_in_scope(f,m,id,scope) && !disputed(m,f,id,scope);
 }
 
-bool directed_role(const Place *place) {
-    const char *suffix=strchr(place->relation,'/');
-    return !strcmp(place->relation,"datv") || (suffix && !strcmp(suffix,"/acc"));
-}
-
 bool passive_match(const Atom *goal,const Atom *active) {
     return goal->kind==PROPERTY && !goal->neg && !strncmp(goal->value,"pass/",5) &&
            active->kind==RELATION && !active->neg && !strcmp(active->value,goal->subject) &&
@@ -103,15 +98,14 @@ bool passive_match(const Atom *goal,const Atom *active) {
    Keep its time, ordinary location and evidence checks intact. */
 static Path projection(const Memory *m,const Facts *f,Atom goal,FactScope scope) {
     Path none={0};
-    if(goal.neg || (goal.kind!=RELATION &&
-       (goal.kind!=PROPERTY || strncmp(goal.value,"pass/",5))))return none;
+    if(goal.neg || (goal.kind!=RELATION && goal.kind!=PROPERTY))return none;
     for(Id id=1;id<=m->count;id++) {
         const Card *c=memory_get(m,id);
         Atom a=c->claim;
-        if(a.kind!=RELATION || a.neg || c->source!=FACT)continue;
+        if((a.kind!=RELATION && a.kind!=PROPERTY) || a.neg || c->source!=FACT)continue;
         FactScope local=scope;
-        bool drop=!*scope.place->relation && directed_role(&c->place);
-        if(drop)local.place=&c->place;
+        bool drop=!*scope.participant->role && *c->participant.role;
+        if(drop)local.participant=&c->participant;
         Atom full=a;
         full.when=goal.when;
         if(!passive_match(&goal,&a) && !(drop && same_key(goal,full)))continue;
@@ -138,7 +132,8 @@ static Path clock_order(const Memory *m,const Facts *f,const Atom *g,FactScope s
         const Card *c=memory_get(m,i);
         const Atom *a=&c->claim;
         if(c->source!=FACT || c->missing || a->kind!=PROPERTY || strcmp(a->value,sep+1) ||
-           !same_place(&c->place,scope.place))continue;
+           !same_place(&c->place,scope.place) ||
+           !same_participant(&c->participant,scope.participant))continue;
         unsigned k=!strcmp(a->subject,g->subject)?0:!strcmp(a->subject,g->value)?1:2;
         Moment t=a->when;
         if(k==2 || (scope.when.date && scope.when.date!=t.date) ||
@@ -297,7 +292,7 @@ static Path joint_proof(const Memory *m,const Facts *f,Card q,Id id,
 
 static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
                       bool *limited,unsigned level) {
-    FactScope scope={q.time<0?f->latest:q.time,&q.place,q.claim.when,q.time>=0};
+    FactScope scope={q.time<0?f->latest:q.time,&q.place,q.claim.when,q.time>=0,&q.participant};
     Path best={0};
     if(level>=DEPTH || ++search->calls>4*NODES) {
         search->exhausted=true;
@@ -383,7 +378,9 @@ Path reason(const Memory *m,const Facts *f,Card q,Profile p,bool *limited) {
     Search search={0};
     for(unsigned i=0;i<f->nrules;i++) {
         Id id=f->rules[i];
-        const Place *where=&memory_get(m,id)->place;
+        const Card *rule=memory_get(m,id);
+        if(!same_participant(&q.participant,&rule->participant))continue;
+        const Place *where=&rule->place;
         if(*where->relation && !same_place(where,&q.place))continue;
         unsigned j=i,score=evolve_priority(p,memory_get(m,id));
         while(j && evolve_priority(p,memory_get(m,search.order[j-1]))>score) {

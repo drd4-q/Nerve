@@ -94,7 +94,7 @@ class PredicateKeys:
         if not parts or parts[0] not in ("+","?"):
             return line
         i = 1
-        while i<len(parts) and (parts[i].startswith(("@","%","R:")) or parts[i] in ("U","if","где","когда")):
+        while i<len(parts) and (parts[i].startswith(("@","%","^","R:")) or parts[i] in ("U","if","где","когда")):
             i += 1
         premise = parts[1:2]==["if"]
         while i+2<len(parts):

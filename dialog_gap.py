@@ -17,7 +17,7 @@ class Clarification:
                 word = field.partition(":")[0].casefold()
                 if word=="_" and self.actor:
                     return i,j,word
-                if field.startswith("%"):
+                if field.startswith(("%","^")):
                     word = field.partition(":")[2].casefold()
                 if PRONOUN.fullmatch(word) and any(
                         p.tag.POS=="NPRO" and p.normal_form in ("он","она","оно","они")
@@ -54,7 +54,7 @@ class Clarification:
             if word=="_" and self.actor and "_" in fields:
                 fields[fields.index("_")] = name
                 updated[k] = " ".join(fields)
-            elif j<len(fields) and fields[j].startswith("%") and fields[j].partition(":")[2].casefold()==word:
+            elif j<len(fields) and fields[j].startswith(("%","^")) and fields[j].partition(":")[2].casefold()==word:
                 fields[j] = fields[j].partition(":")[0]+":"+name.partition(":")[0]
                 updated[k] = " ".join(fields)
             elif j<len(fields) and fields[j].partition(":")[0].casefold()==word:

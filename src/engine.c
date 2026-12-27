@@ -44,6 +44,7 @@ static void show_card(FILE *out,const Memory *m,Id id) {
     }
     show(out,c->claim);
     if(*c->place.relation)fprintf(out," %s %s",c->place.relation,c->place.object);
+    if(*c->participant.role)fprintf(out," ^%s:%s",c->participant.role,c->participant.object);
     if(c->claim.kind==SAID) {
         fprintf(out,"[#%u ",c->ref);
         show(out,c->premise);
@@ -124,6 +125,7 @@ static void gaps(Diagnosis *d,Card q,unsigned level) {
     for(Id i=1;i<=m->count;i++) {
         const Card *rule=memory_get(m,i);
         if(rule->source!=CONDITION || rule->missing ||
+           !same_participant(&q.participant,&rule->participant) ||
            (*rule->place.relation && !same_place(&q.place,&rule->place)))continue;
         bool scoped=!timed_rule(m,rule);
         Atom goal_atom=q.claim;
@@ -139,7 +141,7 @@ static void gaps(Diagnosis *d,Card q,unsigned level) {
             show_card(out,m,i);
             fputc('\n',out);
         }
-        Card sub={.place=q.place,.time=q.time,.claim=rule->premise};
+        Card sub={.place=q.place,.participant=q.participant,.time=q.time,.claim=rule->premise};
         Id ref=rule->ref;
         for(;;) {
             if(scoped)sub.claim.when=q.claim.when;

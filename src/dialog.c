@@ -1,8 +1,8 @@
 #include "dialog.h"
 #include <stdlib.h>
 
-typedef enum { POLAR, WHO, WHERE, WHEN, WHAT } Target;
-enum { SUBJECT, VALUE, SITE, SLOTS_PER_CARD };
+typedef enum { POLAR, WHO, WHERE, WHEN, WHAT, ROLE } Target;
+enum { SUBJECT, VALUE, OTHER, SLOTS_PER_CARD };
 #define WORDS 64
 typedef struct { int gender; bool plural; char group[WORD]; } Tag;
 typedef struct {
@@ -10,6 +10,7 @@ typedef struct {
     Tag tags[SLOTS_PER_CARD];
     Target target;
     int asof;
+    Id occurrence;
     bool ask, hole[SLOTS_PER_CARD];
 } Turn;
 typedef struct {
@@ -28,7 +29,7 @@ typedef struct {
 } Candidates;
 
 static char *slot(Turn *t,unsigned k) {
-    if(k==SITE)return t->card.place.object;
+    if(k==OTHER)return t->card.participant.object;
     return k==SUBJECT?t->card.claim.subject:t->card.claim.value;
 }
 static int gender(const char *s) {
@@ -108,17 +109,32 @@ static bool parse_turn(Turn *t,char **w,int n) {
         if(!strcmp(w[i],"где")) { t->target=WHERE; i++; }
         else if(!strcmp(w[i],"когда")) { t->target=WHEN; i++; }
     }
-    /* %relation:object follows optional @minutes and precedes the source. */
-    if(i<n && w[i][0]=='%') {
-        char *relation=w[i++]+1;
-        char *object=strchr(relation,':');
+    /* Old %datv and %.../acc drafts are read as participants, never as
+       locations. New drafts use separate %place and ^role tokens. */
+    while(i<n && (w[i][0]=='%' || w[i][0]=='^')) {
+        bool role=w[i][0]=='^';
+        char *key=w[i++]+1,*object=strchr(key,':');
         if(!object)return false;
         *object++=0;
-        if(!strcmp(relation,"_") || !strcmp(object,"_") ||
-           !word(c->place.relation,relation))return false;
-        if(directed_role(&c->place)) {
-            if(*object=='_' || !field(t,SITE,object))return false;
-        } else if(strchr(object,':') || !word(c->place.object,object))return false;
+        if(!strcmp(key,"_") || !strcmp(object,"_"))return false;
+        bool direction=!strcmp(key,"на/acc") || !strcmp(key,"в/acc") ||
+                       !strcmp(key,"за/acc") || !strcmp(key,"под/acc");
+        if(!role && !direction && strcmp(key,"datv")) {
+            if(*c->place.relation || strchr(object,':') ||
+               !word(c->place.relation,key) || !word(c->place.object,object))return false;
+            continue;
+        }
+        if(!direction && strcmp(key,"datv") && strcmp(key,"с") && strcmp(key,"ablt"))return false;
+        if(*c->participant.role || !word(c->participant.role,key) || *object=='_')return false;
+        if(!strcmp(object,"что") || !strcmp(object,"кому") ||
+           !strcmp(object,"кем") || !strcmp(object,"чем")) {
+            if(!t->ask || t->target ||
+               !((!strcmp(key,"на/acc") && !strcmp(object,"что")) ||
+                 (!strcmp(key,"datv") && !strcmp(object,"кому")) ||
+                 (!strcmp(key,"с") && !strcmp(object,"кем")) ||
+                 (!strcmp(key,"ablt") && !strcmp(object,"чем"))))return false;
+            t->target=ROLE;
+        } else if(!field(t,OTHER,object))return false;
     }
     if(t->target==WHERE && *c->place.relation)return false;
     if(!t->ask && i<n) {
@@ -131,6 +147,7 @@ static bool parse_turn(Turn *t,char **w,int n) {
     if(i>=n)return false;
     const char *kind=w[i++];
     if(*kind=='!') { a->neg=true; kind++; }
+    if(*c->participant.role && strcmp(kind,"p") && strcmp(kind,"r"))return false;
     if(!strcmp(kind,"p"))a->kind=PROPERTY;
     else if(!strcmp(kind,"m"))a->kind=MEMBER;
     else if(!strcmp(kind,"h"))a->kind=HAS;
@@ -144,7 +161,7 @@ static bool parse_turn(Turn *t,char **w,int n) {
         Turn content;
         w[i+2]="+";
         if(!parse_turn(&content,w+i+2,n-i-2) || content.card.source!=FACT ||
-           *content.card.place.relation || dated(content.card.claim.when) || content.card.time!=-1 || content.card.claim.kind>RELATION ||
+           *content.card.place.relation || *content.card.participant.role || dated(content.card.claim.when) || content.card.time!=-1 || content.card.claim.kind>RELATION ||
            content.hole[SUBJECT] || content.hole[VALUE])return false;
         c->premise=content.card.claim;
         return true;
@@ -182,7 +199,7 @@ static bool participant(const Atom *a,unsigned k) {
 /* A recipient or a destination can be mentioned again, unlike a
    preposition, a predicate or an ordinary location label. */
 static const char *mention(const Card *c,unsigned k) {
-    if(k==SITE)return directed_role(&c->place)?c->place.object:"";
+    if(k==OTHER)return c->participant.object;
     if(!participant(&c->claim,k))return "";
     return k==SUBJECT?c->claim.subject:c->claim.value;
 }
@@ -235,7 +252,7 @@ static Candidates find(const Dialog *d,unsigned k) {
             const char *name=(!wanted.gender && !*wanted.group && j==VALUE)
                              ?a->value:mention(c,j);
             if(!*name)continue;
-            if(k==SITE && (!strcmp(name,q->subject) || !strcmp(name,q->value)))continue;
+            if(k==OTHER && (!strcmp(name,q->subject) || !strcmp(name,q->value)))continue;
             if(wanted.gender && (!strcmp(name,"я") || !strcmp(name,"ты") ||
                !strcmp(name,"мы") || !strcmp(name,"вы")))continue;
             /* A marked possession is not its own owner. */
@@ -252,7 +269,7 @@ static Candidates find(const Dialog *d,unsigned k) {
                     /* Missing gender is possible, never certain. Without an
                        explicit group, keep the role of an unmarked mention. */
                     if(tag.gender || !(wanted.gender & (gender("м")|gender("ж"))))continue;
-                    if(k!=SITE && k!=j && !*wanted.group)continue;
+                    if(k!=OTHER && k!=j && !*wanted.group)continue;
                     result.confirm=true;
                 }
             }
@@ -273,7 +290,7 @@ static void bind_slot(Dialog *d,unsigned k,const char *name) {
     d->pending.tags[k]=describe(d,name);
     word(slot(&d->pending,k),name);
     d->pending.hole[k]=false;
-    if(d->trace)fprintf(d->out,"= %s %s\n",k==SITE?"place":k?"value":"subject",name);
+    if(d->trace)fprintf(d->out,"= %s %s\n",k==OTHER?"participant":k?"value":"subject",name);
 }
 /* Private line protocol: only return cards actually accepted by the C
    parser, after reference resolution. Fields are whitespace-free tokens. */
@@ -288,7 +305,8 @@ static void record(Dialog *d,Id id,const Card *c) {
     char when[64],premise[64];
     moment_write(when,c->claim.when);
     moment_write(premise,c->premise.when);
-    fprintf(d->out,"\t%s\t%s\t%s\t%s\n",c->place.relation,c->place.object,when,premise);
+    fprintf(d->out,"\t%s\t%s\t%s\t%s\t%s\t%s\n",c->place.relation,c->place.object,
+            when,premise,c->participant.role,c->participant.object);
 }
 /* Project a field of a proven occurrence. Never join time and place
    across two events. Missing qualifiers in an open question are filters
@@ -306,6 +324,7 @@ static void open_answer(Dialog *d,const Turn *t) {
     Id ids[LIMIT];
     unsigned count=0;
     for(Id id=1;id<=m->count;id++) {
+        if(t->occurrence && id!=t->occurrence)continue;
         const Card *c=memory_get(m,id);
         const Atom *a=&c->claim;
         if((c->source!=FACT && c->source!=CONDITION) || c->missing)continue;
@@ -318,20 +337,27 @@ static void open_answer(Dialog *d,const Turn *t) {
            strcmp(a->action,goal->action) ||
            (t->target!=WHAT && strcmp(a->value,goal->value)) ||
            (t->target!=WHO && strcmp(a->subject,goal->subject))))continue;
-        if(a->neg && directed_role(&c->place) && !*q->place.relation)continue;
+        if(t->target==ROLE) {
+            if(c->source!=FACT || !*c->participant.object || !strcmp(c->participant.object,"~") ||
+               strcmp(c->participant.role,q->participant.role))continue;
+        } else if(*q->participant.role) {
+            if(!same_participant(&q->participant,&c->participant))continue;
+        } else if(a->neg && *c->participant.role)continue;
         Moment at=a->when;
         if((want.date && want.date!=at.date) || (want.part && want.part!=at.part) ||
            (want.minute && want.minute!=at.minute) ||
            (*q->place.relation && !same_place(&q->place,&c->place)))continue;
         char *answer=values[count];
-        if(t->target==WHO) {
+        if(t->target==ROLE) {
+            strcpy(answer,c->participant.object);
+        } else if(t->target==WHO) {
             if(!*a->subject || !strcmp(a->subject,"~"))continue;
             strcpy(answer,a->subject);
         } else if(t->target==WHAT) {
             if(!*a->value || !strcmp(a->value,"~"))continue;
             strcpy(answer,a->value);
         } else if(t->target==WHERE) {
-            if(!*c->place.relation || !*c->place.object || !strcmp(c->place.relation,"datv"))continue;
+            if(!*c->place.relation || !*c->place.object)continue;
             snprintf(answer,2*WORD,"%s:%s",c->place.relation,c->place.object);
         } else {
             if(!dated(at) || same_moment(want,at))continue;
@@ -340,9 +366,17 @@ static void open_answer(Dialog *d,const Turn *t) {
         unsigned i=0;
         while(i<count && strcmp(answer,values[i]))i++;
         if(i<count)continue;
-        Card bound={.claim=*a,.place=c->place,.time=-1};
+        Card bound={.claim=*a,.place=c->place,.participant=c->participant,.time=-1};
         Result r=engine_ask_card(d->e,bound);
         if(r.answer!=1 || r.limited)continue;
+        if(*c->participant.role && !a->neg) {
+            /* A denial of the entire event also contests a more specific
+               answer such as its recipient. Never drop a negative argument. */
+            Card general=bound;
+            general.participant=(Participant){0};
+            Result check=engine_ask_card(d->e,general);
+            if(check.answer!=1 || check.limited)continue;
+        }
         if(passive) {
             bound.claim=*goal;
             bound.claim.when=at;
@@ -352,7 +386,11 @@ static void open_answer(Dialog *d,const Turn *t) {
         ids[count++]=id;
     }
     if(!count) { fputs("неизвестно\n",d->out);return; }
-    if(d->wire)fprintf(d->out,"\037answers\t%s\t",t->target==WHO?"кто":t->target==WHAT?"что":t->target==WHERE?"где":"когда");
+    if(d->wire) {
+        static const char *keys[]={[WHO]="кто",[WHAT]="что",[WHERE]="где",[WHEN]="когда"};
+        const char *key=t->target==ROLE?q->participant.role:keys[t->target];
+        fprintf(d->out,"\037answers\t%s\t",key);
+    }
     for(unsigned i=0;i<count;i++) {
         if(d->wire)fprintf(d->out,"%u\t%s%s",ids[i],values[i],i+1<count?"\t":"");
         else fprintf(d->out,"%s%s",i?", ":"",values[i]);
@@ -360,7 +398,7 @@ static void open_answer(Dialog *d,const Turn *t) {
     fputc('\n',d->out);
     if(d->trace)for(unsigned i=0;i<count;i++) {
         const Card *c=memory_get(m,ids[i]);
-        Card bound={.claim=c->claim,.place=c->place,.time=-1};
+        Card bound={.claim=c->claim,.place=c->place,.participant=c->participant,.time=-1};
         Path proof=engine_ask_card(d->e,bound).proof;
         fputs("Основание",d->out);
         for(unsigned j=0;j<proof.n;j++)fprintf(d->out," #%u",proof.ids[j]);
@@ -382,6 +420,7 @@ static bool dated_result(Dialog *d,const Turn *t,Result r) {
     const Atom *goal=&t->card.claim;
     if(!d->wire || !t->asof || goal->kind!=PROPERTY || goal->neg ||
        strncmp(goal->value,"pass/",5) || dated(goal->when) || *t->card.place.relation ||
+       *t->card.participant.role ||
        r.limited || r.answer<0 || r.counter.n)return false;
     const Properties *p=&d->e->properties;
     const char *action=goal->value+5;
@@ -403,6 +442,7 @@ static bool dated_result(Dialog *d,const Turn *t,Result r) {
         Card q=t->card;
         q.claim.when=a->when;
         q.place=c->place;
+        q.participant=c->participant;
         Result proof=engine_ask_card(d->e,q);
         if(proof.limited || proof.answer!=1)continue;
         best=i;
@@ -443,7 +483,7 @@ static void finish(Dialog *d,Turn t,Id edit) {
         t.card.ref=0;
         const Card *prior=memory_get(m,edit?edit-1:m->count);
         if(!t.ask && prior && prior->source==REPORT && prior->time==t.card.time && same_moment(prior->claim.when,t.card.claim.when) &&
-               same_place(&prior->place,&t.card.place) &&
+               same_context(prior,&t.card) &&
            !strcmp(prior->speaker,t.card.speaker) && same_atom(prior->claim,t.card.premise))
             t.card.ref=edit?edit-1:m->count;
     }
@@ -527,9 +567,10 @@ static bool correct(Dialog *d,Id id,const char *old,char *replacement) {
     bool value=!strcmp(slot(&t,VALUE),old);
     bool action=t.card.claim.kind==RELATION && !strcmp(t.card.claim.action,old);
     bool place=*t.card.place.object && !strcmp(t.card.place.object,old);
-    if(subject+value+action+place!=1 || (t.target==WHO && subject))return false;
-    if(place && directed_role(&t.card.place)) {
-        if(!field(&t,SITE,replacement) || t.hole[SITE])return false;
+    bool other=*t.card.participant.object && !strcmp(t.card.participant.object,old);
+    if(subject+value+action+place+other!=1 || (t.target==WHO && subject))return false;
+    if(other) {
+        if(!field(&t,OTHER,replacement) || t.hole[OTHER])return false;
     } else if(place) {
         if(!strcmp(replacement,"_") || strchr(replacement,':') ||
            !word(t.card.place.object,replacement))return false;
@@ -554,7 +595,7 @@ static bool parse_rule(Rule *r,char **w,int n) {
         char *part[6]={"+"};
         for(int j=0;j<len;j++)part[j+1]=w[start+j];
         Turn t;
-        if(!parse_turn(&t,part,len+1) || t.card.source!=FACT || *t.card.place.relation || t.card.time!=-1 ||
+        if(!parse_turn(&t,part,len+1) || t.card.source!=FACT || *t.card.place.relation || *t.card.participant.role || t.card.time!=-1 ||
            t.hole[SUBJECT] || t.hole[VALUE] || t.card.claim.kind>RELATION)return false;
         r->atoms[count++]=t.card.claim;
         if(i<n && !strcmp(w[i],">")) {
@@ -593,7 +634,7 @@ static void ask_rule(Dialog *d,const Rule *r) {
     bool yes=false,no=false;
     for(Id id=1;id<=m->count;id++) {
         const Card *c=memory_get(m,id);
-        if(c->source!=CONDITION || c->missing || c->time!=-1 || *c->place.relation ||
+        if(c->source!=CONDITION || c->missing || c->time!=-1 || *c->place.relation || *c->participant.role ||
            !same_key(c->claim,query.claim) || !same_conditions(m,c,r))continue;
         if(c->claim.neg==query.claim.neg)yes=true;
         else no=true;
@@ -662,6 +703,17 @@ static bool command(Dialog *d,char **w,int n) {
         if(!name && n==2 && !strcmp(*w,"="))name=w[1];
         if(!name)return false;
         reply(d,old,name);
+        return true;
+    }
+    if(d->wire && n==3 && !strcmp(*w,"/role")) {
+        if(!number(w[1],0,LIMIT,&id))return false;
+        const Card *c=memory_get(&d->e->mem,(Id)id);
+        if(!c || c->source!=FACT || c->claim.neg || strcmp(c->participant.role,w[2])) {
+            fputs("неизвестно\n",d->out);
+        } else {
+            Turn t={.card=*c,.ask=true,.target=ROLE,.occurrence=(Id)id};
+            open_answer(d,&t);
+        }
         return true;
     }
     if(old)return correct(d,(Id)id,old,name);

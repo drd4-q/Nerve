@@ -283,8 +283,9 @@ class Encoder:
             rest = [w for w in rest if w!="ни"]
         if not reading:
             reading = self.simple_clause(rest,question,prior)
-        if place.tag.case=="accs" and (not reading or not all(
-                line.split()[1].lstrip("!")=="r" for line in reading.lines)):
+        # A destination belongs to the participant slot. Never use the
+        # location as a fallback if that reading failed.
+        if place.tag.case=="accs":
             return None
         if not reading:
             # A bare noun in a place is an existential, as is "есть N".
@@ -312,7 +313,7 @@ class Encoder:
                    dialog_events.complements(self,words,question,prior))
         if special:
             fields = special.split()
-            return Reading([special],actors=[fields[2+int(fields[1].startswith("%"))]])
+            return Reading([special],actors=[fields[1+dialog_events.predicate_index(fields)]])
         site = self.place_phrase(words)
         if site:
             located = self.at_place(question,prior,site)
@@ -495,7 +496,7 @@ class Encoder:
             return None
         # A question word at the start makes it a question even without "?".
         question = text.endswith("?") or bool(not text.endswith(".") and
-            re.match(r"(?:а\s+)?(?:что|кто|где|когда)\b",parts[0][0].strip().lower()))
+            re.match(r"(?:а\s+)?(?:что|кто|где|когда|на что|кому|с кем|чем)\b",parts[0][0].strip().lower()))
         lines,joint = [],[]
         main = None
         for raw,when in parts:
@@ -577,6 +578,8 @@ def unpack(parts):
                 claim=atom(5), premise=atom(10), missing=0)
     if parts[15]:
         card["place"] = dict(relation=parts[15].lower(),object=parts[16].lower())
+    if len(parts)>20 and parts[19]:
+        card["participant"] = dict(role=parts[19],object=parts[20].lower())
     for i,key in ((17,"when"),(18,"premise_when")):
         if len(parts)>i and parts[i]:
             moment = timing.from_token("@"+parts[i])
@@ -868,7 +871,7 @@ class Draft:
         for cmd,card in zip(self.lines,cards):
             words = cmd.lower().split()
             i = 1
-            while i<len(words) and (words[i].startswith(("@","%","r:")) or words[i] in ("u","где","когда")):
+            while i<len(words) and (words[i].startswith(("@","%","^","r:")) or words[i] in ("u","где","когда")):
                 i += 1
             if i>=len(words) or words[i].lstrip("!") not in ("p","h","m","r"):
                 return False
@@ -901,6 +904,9 @@ class Draft:
             # Explicit replacements of pronouns are dialogue annotations.
             target = FEEDBACK.with_suffix(".context.jsonl")
             row["format"] = "dialog-context"
+        elif any("participant" in c for c in cards):
+            target = FEEDBACK.with_suffix(".participants.jsonl")
+            row["format"] = "dialog-participant"
         elif any("when" in c or "premise_when" in c for c in cards):
             target = FEEDBACK.with_suffix(".time.jsonl")
             row["format"] = "dialog-time"
@@ -937,7 +943,7 @@ def tag_fields(line, encoder):
     """Manual edits keep explicit labels, otherwise infer noun gender."""
     words = line.split()
     i = 1
-    while i<len(words) and (words[i].startswith(("@","%","R:")) or words[i] in ("U","где","когда")):
+    while i<len(words) and (words[i].startswith(("@","%","^","R:")) or words[i] in ("U","где","когда")):
         i += 1
     if i+2<len(words) and words[i].lstrip("!") in ("p","h","m","r","s"):
         words[i+1] = encoder.noun(words[i+1])
@@ -958,6 +964,7 @@ class Session:
         self.draft = self.rejected = self.resolving = self.last = None
         self.gap = False
         self.clarifying = None
+        self.role_event = 0
         self.history = {}
         self.previous = ""
 
@@ -972,6 +979,7 @@ class Session:
             text = draft.text if draft else text
             question = text.endswith("?") or text.startswith("? ")
         if not question:
+            self.role_event = 0
             self.backend.event = 0
 
     def check_gap(self, commands, manual=False):
@@ -1063,6 +1071,10 @@ class Session:
         self.last = d
         if d.applied and d.applied[0][0]:
             self.backend.event = dialog_events.focus(d,self.backend.keys.morph)
+            # A bare role question must refer to a unique confirmed event.
+            ids = [i for i,c in d.applied if "participant" in c and c["source"]=="FACT"
+                   and not c["claim"]["neg"]]
+            self.role_event = ids[0] if len(ids)==1 else 0
         for i,_ in d.applied:
             if i:
                 self.history[i] = d
@@ -1117,6 +1129,7 @@ class Session:
                     return
         if records:
             if records[0][0]:
+                self.role_event = records[0][0]
                 self.backend.event = 0
             self.gap = False
             self.last = None
@@ -1236,6 +1249,11 @@ class Session:
             return
         if line.startswith("/") or line.casefold() in ("да","нет"):
             print("Введите фразу или /help.")
+            return
+        role = dialog_open.ROLES.get(line.casefold().rstrip(" ?"))
+        if role:
+            out,_ = self.backend.send(f"/role {self.role_event} {role}")
+            print(out,end="")
             return
         reply = direct_reply(line,self.backend.keys.morph)
         if reply:

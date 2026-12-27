@@ -49,12 +49,13 @@ void facts_build_with_properties(Facts *f,const Memory *m,const Properties *prop
 Id facts_ignored(const Facts *f,const Memory *m,const Card *q) {
     const Atom *a=&q->claim;
     for(Id i=f->ignored[bucket(a)];i;i=f->next[i])
-        if(same_place(&q->place,&memory_get(m,i)->place) && same_key(*a,memory_get(m,i)->claim)) return i;
+        if(same_context(q,memory_get(m,i)) && same_key(*a,memory_get(m,i)->claim)) return i;
     return 0;
 }
 bool facts_in_scope(const Facts *f,const Memory *m,Id id,FactScope scope) {
     const Card *c=memory_get(m,id);
     return c && same_place(&c->place,scope.place) &&
+           same_participant(&c->participant,scope.participant) &&
            same_moment(c->claim.when,scope.when) && (!scope.explicit_time || c->time>=0) &&
            facts_active(f,m,id,scope.time);
 }
@@ -70,7 +71,7 @@ bool facts_active(const Facts *f,const Memory *m,Id id,int time) {
         if((f->relation[id]&FUNCTIONAL) || number) {
             for(Id j=1;j<=m->count;j++) {
                 const Card *d=memory_get(m,j);
-                if(!same_moment(c->claim.when,d->claim.when) || !same_place(&c->place,&d->place) || d->time<=c->time || d->time>time || d->missing || d->source!=FACT ||
+                if(!same_moment(c->claim.when,d->claim.when) || !same_context(c,d) || d->time<=c->time || d->time>time || d->missing || d->source!=FACT ||
                    d->claim.kind!=RELATION || d->claim.neg ||
                    strcmp(c->claim.subject,d->claim.subject)) continue;
                 if(!number) {
@@ -85,7 +86,7 @@ bool facts_active(const Facts *f,const Memory *m,Id id,int time) {
     }
     for(Id j=facts_first(f,&c->claim);j;j=f->next[j]) {
         const Card *d=memory_get(m,j);
-        if(!same_place(&c->place,&d->place)) continue;
+        if(!same_context(c,d)) continue;
         if(c->claim.kind==SAID && !same_atom(c->premise,d->premise)) continue;
         if(same_key(c->claim,d->claim) && d->time<=time && d->time>c->time) return false;
     }

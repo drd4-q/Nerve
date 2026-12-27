@@ -27,6 +27,10 @@ typedef struct {
     bool neg;
     Moment when;
 } Atom;
+typedef struct { char role[WORD], object[WORD]; } Participant;
+static inline bool same_participant(const Participant *a,const Participant *b) {
+    return !strcmp(a->role,b->role) && !strcmp(a->object,b->object);
+}
 typedef struct { char relation[WORD], object[WORD]; } Place;
 static inline bool same_place(const Place *a,const Place *b) {
     return !strcmp(a->relation,b->relation) && !strcmp(a->object,b->object);
@@ -39,7 +43,11 @@ typedef struct {
     int time; /* -1 timeless or relative order, otherwise minutes */
     Id ref;
     unsigned missing;
+    Participant participant;
 } Card;
+static inline bool same_context(const Card *a,const Card *b) {
+    return same_place(&a->place,&b->place) && same_participant(&a->participant,&b->participant);
+}
 static inline bool same_key(Atom a, Atom b) {
     return a.kind==b.kind && same_moment(a.when,b.when) && !strcmp(a.subject,b.subject) &&
         !strcmp(a.action,b.action) && !strcmp(a.value,b.value);

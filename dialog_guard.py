@@ -22,6 +22,7 @@ class Atom:
     action: str
     value: str
     place: tuple = ()
+    participant: tuple = ()
 
 
 def fields(lines):
@@ -30,14 +31,18 @@ def fields(lines):
     """
     atoms, times, speakers = [], set(), []
     for line in lines:
-        place = ()
+        place = participant = ()
         words = iter(line.split()[1:])
         for item in words:
             if item.startswith("@"):
                 if item[1:].isdigit():
                     times.add(int(item[1:]))
-            elif item.startswith("%"):
-                place = tuple(item[1:].split(":")[:2])
+            elif item.startswith(("%","^")):
+                pair = tuple(item[1:].split(":")[:2])
+                if item.startswith("^") or pair[0]=="datv" or pair[0].endswith("/acc"):
+                    participant = pair
+                else:
+                    place = pair
             elif item.startswith("R:"):
                 speakers.append(item[2:])
             elif item not in ("if","U","&",">","где","когда"):
@@ -45,7 +50,7 @@ def fields(lines):
                 subject = next(words).partition(":")[0]
                 action = next(words) if kind in ("r","s") else ""
                 value = "" if kind=="s" else next(words).partition(":")[0]
-                atoms.append(Atom(kind,item.startswith("!"),subject,action,value,place))
+                atoms.append(Atom(kind,item.startswith("!"),subject,action,value,place,participant))
     return atoms,times,speakers
 
 
@@ -123,24 +128,39 @@ class CardGuard:
             if a.place:
                 relation,location = a.place
                 target = self.form(location)[0]
-                if relation=="datv":
-                    matches = any(p.tag.POS in ("NOUN","NPRO") and p.tag.case=="datv"
-                                  and p.normal_form.replace("ё","е")==target
-                                  for w in tokens for p in self.morph.parse(w))
-                elif relation.endswith("/acc"):
-                    matches = any(w==relation.split("/")[0] and
-                                  any(p.tag.POS in ("NOUN","NPRO") and p.tag.case=="accs"
-                                      and p.normal_form.replace("ё","е")==target
-                                      for p in self.morph.parse(tokens[i+1]))
-                                  for i,w in enumerate(tokens[:-1]))
-                else:
-                    matches = any(
-                        self.form(w)[0]==relation and (source[i+1]==target or target in self.noun_lemmas(tokens[i+1]))
-                        for i,w in enumerate(tokens[:-1]))
+                cases = {"на":("loct","loc2"),"в":("loct","loc2"),
+                         "за":("ablt",),"под":("ablt",)}.get(relation)
+                matches = any(self.form(w)[0]==relation and
+                              (source[i+1]==target or target in self.noun_lemmas(tokens[i+1])) and
+                              (not cases or any(p.tag.case in cases and "Abbr" not in p.tag
+                                                for p in self.morph.parse(tokens[i+1])))
+                              for i,w in enumerate(tokens[:-1]))
                 if text and not matches:
                     problems.append(f"Не совпадает место «{relation} {location}».")
                 for part in a.place:
                     covered.update(self.keys(part))
+            if a.participant:
+                role,other = a.participant
+                prep = role.partition("/")[0] if role.endswith("/acc") or role=="с" else ""
+                case = "accs" if role.endswith("/acc") else "ablt" if role=="с" else role
+                target = self.form(other)[0]
+                matches = False
+                for i,w in enumerate(tokens):
+                    before = tokens[i-1] if i else ""
+                    if prep and before!=prep and not (prep=="с" and before=="со"):
+                        continue
+                    if not prep and before in ("с","со","к","ко","по","за","под","перед","над"):
+                        continue
+                    if any(p.tag.POS in ("NOUN","NPRO") and p.tag.case==case
+                           and (w==other.lower() or p.normal_form.replace("ё","е")==target)
+                           for p in self.morph.parse(w)):
+                        matches = True
+                        break
+                if text and not matches:
+                    problems.append(f"Не совпадает участник «{role} {other}».")
+                covered.update(self.keys(other))
+                if prep:
+                    covered.add(prep)
             predicates.update(action)
             if a.kind=="p":
                 predicates.update(value)

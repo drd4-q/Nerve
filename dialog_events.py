@@ -51,38 +51,63 @@ def passive(encoder, words, question):
     return f"{'?' if question else '+'} {'!' if neg else ''}p {subject[0]} {verb}/{adj}"
 
 
+def predicate_index(fields):
+    i = 1
+    while i<len(fields) and fields[i].startswith(("@","%","^")):
+        i += 1
+    return i
+
+
 def complements(encoder, words, question, prior=None):
-    """Bind the patient and the target to one predicate, in either surface order."""
-    if len(words)<(3 if prior else 4):
+    """Remove one governed phrase, then parse the event with its own location."""
+    if len(words)<(2 if prior else 3) or not any(form(encoder.morph,w,"VERB","indc") for w in words):
         return None
     candidates = []
     for i,w in enumerate(words):
-        if w in ("в","на","под","за") and i+1<len(words):
-            obj = encoder.noun_list(words[i+1:i+2],"accs")
-            if obj and not form(encoder.morph,words[i+1],"NOUN","loct"):
-                candidates.append((i,2,w+"/acc",obj[0]))
-        elif (len(words)<=5 and i>0 and
-              not any(x in ("с","со","к","ко","в","на","под","за") for x in words)):
-            obj = encoder.noun_list([w],"datv")
-            if obj and not encoder.noun_list([w],"accs"):
-                candidates.append((i,1,"datv",obj[0]))
+        if w in ("в","на","под","за","с","со") and i+1<len(words):
+            companion = w in ("с","со")
+            case = "ablt" if companion else "accs"
+            obj = encoder.noun_list(words[i+1:i+2],case)
+            # Share the location parser's case choice. Abbreviations and
+            # unrelated locative homonyms cannot override an accusative.
+            site = None if companion else encoder.place_phrase(words[i:i+2])
+            if obj and (not site or site[2].tag.case=="accs"):
+                target = obj[0]
+                if site and site[2].tag.animacy=="inan":
+                    target = target.lower()
+                candidates.append((i,2,"с" if companion else w+"/acc",target))
+        elif not (i and form(encoder.morph,words[i-1],"PREP")):
+            for case in ("datv","ablt"):
+                obj = encoder.noun_list([w],case)
+                if obj and not encoder.noun_list([w],"accs"):
+                    candidates.append((i,1,case,obj[0]))
     for i,n,role,target in candidates:
         rest = words[:i]+words[i+n:]
-        what = question and "что" in rest
+        what = question and rest[:1]==["что"]
         if what:
-            rest.remove("что")
-        if not any(form(encoder.morph,w,"VERB","indc","tran") for w in rest):
+            rest = rest[1:]
+        site = encoder.place_phrase(rest)
+        if site and site[2].tag.case=="accs":
             continue
-        reading = encoder.simple_clause(rest,question,prior)
+        reading = (encoder.at_place(question,prior,site) if site else
+                   encoder.simple_clause(rest,question,prior))
         if not reading or reading.joint or len(reading.lines)!=1:
             continue
         fields = reading.lines[0].split()
-        if what and fields[1].lstrip("!")=="p":
-            fields[1] = fields[1].replace("p","r")
-            fields.append("что")
-        if fields[1].lstrip("!")!="r" or not form(encoder.morph,fields[3],"VERB","tran"):
+        k = predicate_index(fields)
+        if fields[k].lstrip("!") not in ("p","r"):
             continue
-        fields.insert(1,"%"+role+":"+target)
+        verb = form(encoder.morph,fields[k+2],"VERB","indc")
+        if not verb:
+            continue
+        if what:
+            if fields[k].lstrip("!")!="p" or "tran" not in verb.tag:
+                continue
+            fields[k] = fields[k].replace("p","r")
+            fields.append("что")
+        if role.endswith("/acc") and (fields[k].lstrip("!")!="r" or "tran" not in verb.tag):
+            continue
+        fields.insert(k,"^"+role+":"+target)
         return " ".join(fields)
     return None
 
@@ -142,7 +167,7 @@ def gerund(encoder,text,missing_actor):
         if not second or len(second.lines)!=1 or second.joint:
             raise IncompleteCard("Уточните дополнения второго действия.")
         fields = second.lines[0].split()
-        kind = 1+int(fields[1].startswith("%"))
+        kind = predicate_index(fields)
         if fields[kind+1]!=actor or fields[kind+2]!=finite.word:
             raise IncompleteCard("Неясно, кто совершил второе действие.")
         fields[kind+2] = "grnd/"+g.word
@@ -169,9 +194,7 @@ def focus(draft,morph):
         fields = line.split()
         if fields[0]!="+":
             continue
-        i = 1
-        while fields[i].startswith(("@","%")):
-            i += 1
+        i = predicate_index(fields)
         if fields[i] not in ("r","p"):
             continue
         finite = form(morph,fields[i+2],"VERB","indc","past")

@@ -5,7 +5,8 @@ import dialog_time as timing
 import dialog_events
 from dialog_time import IncompleteCard
 
-TARGETS = {"кто", "где", "когда", "что"}
+ROLES = {"на что":"на/acc", "кому":"datv", "с кем":"с", "чем":"ablt"}
+TARGETS = {"кто", "где", "когда", "что"} | {"^"+role+":"+q.split()[-1] for q,role in ROLES.items()}
 # The user's "я" is "ты" when nerve answers, and the other way round.
 SPEAKER = {"я":"ты","ты":"я","мы":"вы","вы":"мы","меня":"тебя","тебя":"меня"}
 CASES = {"в":"loct","на":"loct","за":"ablt","под":"ablt","перед":"ablt",
@@ -36,6 +37,28 @@ def parse_object(encoder, body):
 def parse(encoder, text):
     body = text.rstrip("?!, ").lower().strip()
     asked = re.sub(r"^а\s+","",body)
+    # A phrase like "выше, чем ..." is a comparison, not a request
+    # for an instrument. Keep the entire interrogative phrase together.
+    for marker,role in ROLES.items():
+        match = re.search(r"\b"+marker+r"\b",asked)
+        if not match or text.endswith(".") or (match.start() and not text.endswith("?")):
+            continue
+        if marker=="чем" and match.start() and ("," in asked or any(
+                p.tag.POS=="COMP" for w in asked.split() for p in encoder.morph.parse(w))):
+            continue
+        body_without_role = (asked[:match.start()]+" "+asked[match.end():]).strip()
+        if not re.fullmatch(r"[а-яёa-z0-9\s]+",body_without_role):
+            raise IncompleteCard("Спросите об одном участнике события.")
+        reading = encoder.clause(body_without_role.split(),True)
+        if not reading or reading.joint or len(reading.lines)!=1:
+            raise IncompleteCard("Уточните действие и участников.")
+        fields = reading.lines[0].split()
+        k = dialog_events.predicate_index(fields)
+        if (any(f.startswith("^") for f in fields) or fields[k].lstrip("!") not in ("p","r")
+                or not dialog_events.form(encoder.morph,fields[k+2],"VERB","indc")):
+            raise IncompleteCard("Уточните, об участнике какого действия идёт речь.")
+        fields.insert(k,"^"+role+":"+marker.split()[-1])
+        return [" ".join(fields)]
     if asked.split()[:1]==["что"] and not text.endswith("."):
         return parse_object(encoder,asked)
     markers = re.findall(r"\b(?:кто|где|когда)\b", body)
@@ -86,6 +109,31 @@ def place(raw, morph):
     return prep+" "+noun
 
 
+def participant(role,noun,morph):
+    prep,case = {"на/acc":("на ","accs"),"с":("с ","ablt"),
+                 "datv":("","datv"),"ablt":("","ablt")}[role]
+    # Personal pronouns change perspective in the answer.
+    personal = {"мне":"тебе","тебе":"мне","нам":"вам","вам":"нам",
+                "мной":"тобой","мною":"тобой","тобой":"мной","тобою":"мной",
+                "нами":"вами","вами":"нами", "меня":"тебя","тебя":"меня"}
+    people = role in ("datv","с")
+    if noun in personal:
+        if not people:
+            return None
+        word = personal[noun]
+        return ("со " if prep=="с " and word=="мной" else prep)+word
+    forms = [p for p in morph.parse(noun) if p.tag.POS=="NOUN"
+             and p.normal_form==noun.lower() and p.is_known]
+    for form in sorted(forms,key=lambda p:("Name" in p.tag and noun.istitle(),p.score),reverse=True):
+        if (people and form.tag.animacy=="inan") or (not people and form.tag.animacy=="anim"):
+            continue
+        inflected = form.inflect({case})
+        if inflected:
+            word = inflected.word
+            return prep+(word.capitalize() if noun.istitle() else word)
+    return None if forms else prep+noun
+
+
 def moment(raw,calendar):
     m = timing.from_token("@"+raw)
     parts = []
@@ -116,7 +164,11 @@ def render(line,morph,calendar):
     _,target,*items = line.rstrip("\n").split("\t")
     answers = []
     for idx,value in zip(items[::2],items[1::2],strict=True):
-        if target=="asof":
+        if target in ROLES.values():
+            answer = participant(target,value,morph)
+            if answer:
+                answers.append(answer)
+        elif target=="asof":
             day = timing.from_token("@"+value).day
             delta = (timing.date.fromisoformat(day)-timing.TODAY).days
             label = next((k for k,v in timing.DAYS.items() if v==delta),day)
@@ -127,4 +179,4 @@ def render(line,morph,calendar):
             answers.append(moment(value,calendar.get(int(idx),{})))
         else:
             answers.append(" и ".join(SPEAKER.get(v,v) for v in value.split("+")))
-    return ", ".join(dict.fromkeys(answers))+"\n"
+    return (", ".join(dict.fromkeys(answers)) or "неизвестно")+"\n"
