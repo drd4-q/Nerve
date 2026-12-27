@@ -164,6 +164,11 @@ try:
                 refusals+=1
             else:
                 raise AssertionError((source,line))
+        # Sunday at a year boundary. Present timetable vs past journey.
+        sunday = date(2026,12,27)
+        for phrase,expected in (("Поезд идёт в пятницу.", "2027-01-01"),
+                                ("Поезд шёл в пятницу.", "2026-12-25")):
+            assert dt.extract(phrase,s.encoder.morph,sunday)[1].day==expected
         assert dt.extract("Завтра снег.",None,date(2026,12,31))[1].day=="2027-01-01"
         assert dt.extract("Вчера снег.",None,date(2025,1,1))[1].day=="2024-12-31"
         assert not list(Path(tmp).iterdir())
