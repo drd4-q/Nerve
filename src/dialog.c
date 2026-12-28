@@ -683,6 +683,22 @@ static void trim_end(char *s,char mark) {
     size_t n=strlen(s);
     if(n && s[n-1]==mark)s[n-1]=0;
 }
+/* A natural polar question with one ambiguous reference can sometimes
+   be answered "unknown" without binding any name. Never rank candidates by
+   their proofs or discard the prompt for a statement, edit or open query. */
+static bool no_evidence(Dialog *d) {
+    Turn t=d->pending;
+    if(!d->waiting || !t.ask || t.target!=POLAR || t.asof)return false;
+    Candidates c=find(d,d->slot);
+    if(c.n<2 || c.confirm)return false;
+    for(unsigned k=0;k<SLOTS_PER_CARD;k++)if(k!=d->slot && t.hole[k])return false;
+    for(unsigned i=0;i<c.n;i++) {
+        word(slot(&t,d->slot),c.names[i]);
+        Result r=engine_ask_card(d->e,t.card);
+        if(r.limited || r.answer || r.proof.n || r.counter.n)return false;
+    }
+    return true;
+}
 static bool command(Dialog *d,char **w,int n) {
     if(n==1 && !strcmp(*w,"/reset")) {
         memory_clear(&d->e->mem);
@@ -691,6 +707,10 @@ static bool command(Dialog *d,char **w,int n) {
     }
     if(n==1 && !strcmp(*w,"/cancel")) {
         d->waiting=false;
+        return true;
+    }
+    if(d->wire && n==1 && !strcmp(*w,"/unproven")) {
+        fputs(no_evidence(d)?"EMPTY\n":"ASK\n",d->out);
         return true;
     }
     char *old=NULL,*name=NULL;

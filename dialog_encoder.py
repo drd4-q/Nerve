@@ -11,6 +11,7 @@ from pathlib import Path
 import dialog_time as timing
 import dialog_open
 import dialog_events
+import dialog_readings
 from knowledge import Knowledge
 from dialog_words import Words
 from dialog_ui import HELP, UNSUPPORTED, direct_reply, plain_result
@@ -612,6 +613,7 @@ class Backend:
         self.calendar = {}
         self.words = Words(self.keys)
         self.evidence = {}
+        self.utterances = {}
         self.full = False  # Keep the low-level card API compact. The terminal opts in.
         self.pending_forms = None
         self.records = {}
@@ -676,8 +678,10 @@ class Backend:
         original = line
         self.proof = []
         self.problem = self.goal = ""
+        self.question_card = None
         if line=="/reset":
             self.evidence.clear()
+            self.utterances.clear()
             self.records.clear()
             self.event = 0
             self.rule_phrases.clear()
@@ -689,9 +693,11 @@ class Backend:
             line = self.correction(line)
         if line=="/begin":
             self.saved_state = (self.rule_phrases.copy(), self.claims.copy(),
-                                self.last_claim, self.surface.copy(), self.records.copy(), self.evidence.copy())
+                                self.last_claim, self.surface.copy(), self.records.copy(),
+                                self.evidence.copy(),self.utterances.copy())
         if line=="/rollback" and self.saved_state is not None:
-            self.rule_phrases, self.claims, self.last_claim, self.surface, self.records, self.evidence = self.saved_state
+            (self.rule_phrases,self.claims,self.last_claim,self.surface,self.records,
+             self.evidence,self.utterances) = self.saved_state
         if line in ("/commit","/rollback","/reset"):
             self.saved_state = None
         if line.startswith(("+ ","? ")):
@@ -718,6 +724,7 @@ class Backend:
                 for idx,card in applied:
                     self.last_claim = card["claim"]
                     if idx:
+                        self.utterances.pop(idx,None)
                         self.records[idx] = card
                         self.claims[idx] = self.last_claim
                         forms = {}
@@ -750,9 +757,28 @@ class Backend:
                         self.evidence[idx] = wording
                     else:
                         self.goal = wording
+                        self.question_card = applied[-1][1]
             else:
                 output.append(self.explain(s))
         raise RuntimeError("Процесс nerve завершился")
+
+    def direct_reason(self):
+        """One exact conversational fact, possibly refuting the question.
+        A single supporting ID can also be an inference, e.g. inverse order."""
+        if len(self.proof)!=1 or not self.question_card:
+            return None
+        idx = self.proof[0]
+        fact = self.records.get(idx)
+        if not fact or fact["source"]!="FACT" or idx not in self.evidence:
+            return None
+        def key(card):
+            return {**card,"claim":{**card["claim"],"neg":False}}
+        if key(fact)!=key(self.question_card):
+            return None
+        original = self.utterances.get(idx)
+        if original:
+            return "Ты это говорил: «"+original.rstrip(".")+"»."
+        return "Ты это говорил: "+self.evidence[idx]+"."
 
     def answer_text(self, out, question):
         """Format each result before a subsequent command can replace its proof."""
@@ -774,7 +800,7 @@ class Backend:
             if self.problem or not self.proof or any(i not in self.evidence for i in self.proof):
                 return "неизвестно\n"+(self.problem or "Нет полного доказательства.")+"\n"
             facts = list(dict.fromkeys(self.evidence[i] for i in self.proof))
-            return answer+"\n"+self.words.reason(facts)+"\n"
+            return answer+"\n"+(self.direct_reason() or self.words.reason(facts))+"\n"
         return out
 
     def validate(self, lines):
@@ -819,6 +845,7 @@ class Draft:
     quiet: bool = False
     main_event: int | None = None
     neural: bool = False
+    selected: bool = False
 
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
@@ -1114,6 +1141,14 @@ class Session:
             if cmd.startswith("?") and not d.editing:
                 out = self.backend.answer_text(out,cmd)
             if self.backend.waiting and not multi:
+                if (not d.editing and not self.gap and cmd.startswith("? ")
+                        and self.backend.send("/unproven")[0].strip()=="EMPTY"):
+                    self.backend.send("/cancel")
+                    self.draft = None
+                    print("неизвестно")
+                    if self.backend.full:
+                        print("Ни для одного из возможных участников нет ответа на вопрос «"+d.text.rstrip(" ?")+"?».")
+                    return
                 self.resolving, self.draft = d, None
                 print(out, end="")
                 return
@@ -1150,6 +1185,12 @@ class Session:
         for i,_ in d.applied:
             if i:
                 self.history[i] = d
+                # Only cite an exact, self-contained utterance. After a correction,
+                # a choice or reference binding use the current resolved fact.
+                if (len(d.applied)==1 and not d.edited and not d.selected
+                        and not any(x.lower() not in ("я","ты","мы","вы") for x in PRONOUN.findall(d.text))
+                        and " _" not in d.lines[0]):
+                    self.backend.utterances[i] = d.text
                 self.backend.calendar[i] = dialog_open.date_words(d.text,self.backend.keys.morph)
         if d.edited:
             try:
@@ -1209,29 +1250,57 @@ class Session:
             self.last = None
             self.previous = ""
 
-    def compare(self, draft, query=None):
-        """Both readings must be complete and validated before offering either."""
-        if draft.neural or not hasattr(self.encoder,"pointer"):
+    def unproven_variants(self, drafts):
+        if self.gap or self.backend.trace:
+            return False
+        for draft in drafts:
+            draft.guard = self.guard
+            draft.preview(self.backend,draft.lines,show=False)
+        return dialog_readings.no_answer(self.backend,drafts)
+
+    def unanswered_hour(self, line, error):
+        if not isinstance(error,timing.AmbiguousHour) or not line.endswith("?"):
             return False
         try:
-            other = self.encoder.pointer(draft.text,self.previous)
-            other.guard = self.guard or CardGuard(self.encoder.morph)
-            other.preview(self.backend,other.lines,show=False)
-            words = self.backend.words
-            # A lost question slot is an incomplete reading, not an alternative.
-            def targets(lines):
-                return {t for line in lines for t in line.split() if t in dialog_open.TARGETS}
-            if targets(draft.lines) - targets(other.lines) or not words.agreement(other.lines):
+            options = [error.clarify(line,f"{h:02d}:00") for h in (error.hour,error.hour+12)]
+            if not all(options):
                 return False
-            if words.signature(draft.bound or draft.lines)==words.signature(other.bound or other.lines):
-                return False
-            options = [words.description(d.bound or d.lines) for d in (draft,other)]
-        except (ValueError,IndexError,AssertionError,RuntimeError,StopIteration):
+            return self.unproven_variants([self.encoder.draft(t,self.previous) for t in options])
+        except (ValueError,IndexError,AssertionError):
             return False
-        if options[0]==options[1]:
+
+    def compare(self, draft):
+        """Only offer plausible readings that can change a confident answer."""
+        if draft.joint or not self.encoder:
+            return False
+        first = draft.bound or draft.lines
+        words = self.backend.words
+        candidates = []
+        if len(first)==1:
+            reverse = dialog_readings.reversed_roles(draft.text,first[0],words.morph)
+            if reverse:
+                candidates.append(Draft(draft.text,draft.previous,[reverse]))
+        if not draft.neural and hasattr(self.encoder,"pointer"):
+            try:
+                candidates.append(self.encoder.pointer(draft.text,self.previous))
+            except (ValueError,IndexError,AssertionError,RuntimeError):
+                pass
+        for other in candidates:
+            try:
+                other.guard = self.guard or CardGuard(self.encoder.morph)
+                other.preview(self.backend,other.lines,show=False)
+                second = other.bound or other.lines
+                if not dialog_readings.plausible(draft.text,first,second,words):
+                    continue
+                options = [words.description(lines) for lines in (first,second)]
+                if options[0]!=options[1] and dialog_readings.different_outcome(self.backend,first,second):
+                    break
+            except (ValueError,IndexError,AssertionError,StopIteration):
+                continue
+        else:
             return False
         self.draft = draft
-        self.choices = (other,query)
+        self.choices = other
         print("Что вы имели в виду?")
         for i,label in enumerate(options,1):
             print(f"{i}. {label}")
@@ -1242,14 +1311,11 @@ class Session:
         if reply not in ("1","2","первый","второй"):
             print("Выберите 1 или 2. Для отмены ответьте «нет».")
             return
-        other,query = self.choices
+        other = self.choices
         self.choices = None
         if reply in ("2","второй"):
             self.draft = other
-        elif query:
-            self.draft = None
-            print(self.backend.knowledge.answer(query,self.backend))
-            return
+        self.draft.selected = True
         if self.draft.joint:
             self.draft.show()
         else:
@@ -1390,13 +1456,8 @@ class Session:
                 except ValueError as error:
                     self.reject(error)
                     return
-                if self.encoder is None:
-                    try:
-                        self.encoder = Encoder()
-                    except (ImportError,OSError,RuntimeError):
-                        pass  # The database also works without the neural model.
-                if self.compare(self.draft,query if ask else None):
-                    return
+                # This grammar requires an explicit country/capital or class
+                # construction. A pointer cannot change that semantic role.
             if ask:
                 self.draft = None
                 print(kb.answer(query,self.backend))
@@ -1431,6 +1492,11 @@ class Session:
         except IncompleteCard as error:
             if self.guard is None:
                 self.guard = CardGuard(self.encoder.morph)
+            if self.unanswered_hour(line,error):
+                print("неизвестно")
+                if self.backend.full:
+                    print("Нет ответа ни для одного из двух вариантов времени.")
+                return
             self.draft = Draft(line,"",[],guard=self.guard)
             self.reject(error)
             return
@@ -1455,6 +1521,13 @@ class Session:
                             bool(self.draft.lines) and self.draft.lines[0].startswith("? "))
         try:
             self.draft.preview(self.backend, self.draft.lines,show=False)
+            if (self.draft.joint and self.draft.lines[0].startswith("? ")
+                    and self.unproven_variants([self.draft,Draft(line,self.previous,self.draft.joint)])):
+                self.draft = None
+                print("неизвестно")
+                if self.backend.full:
+                    print("Нет данных ни о совместном, ни об отдельных действиях.")
+                return
             if self.compare(self.draft):
                 return
             self.draft.show()

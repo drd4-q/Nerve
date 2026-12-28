@@ -237,6 +237,8 @@ class Knowledge:
                 continue
             replies.append(answer if q.mode=="check" else self.label(s if q.mode=="reverse" else o))
             if q.mode=="check" and backend.full:
+                if not any(i in sources for i in backend.proof) and (direct:=backend.direct_reason()):
+                    return answer+"\n"+direct
                 reasons = [backend.evidence[i] for i in backend.proof if i not in sources and i in backend.evidence]
             for i in backend.proof:
                 if i in sources:

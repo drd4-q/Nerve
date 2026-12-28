@@ -27,7 +27,7 @@ def check(text,expected,*parts):
     reply = say(text)
     assert reply.splitlines()[0]==expected and all(p in reply for p in parts),(text,reply,expected,parts)
     if expected in ("да","нет","да (по факту за вчера)"):
-        assert "\nПотому что " in reply,reply
+        assert "\nПотому что " in reply or "\nТы это говорил: " in reply,reply
     if expected=="неизвестно":
         assert len(reply.splitlines())>1 and "Потому что" not in reply,reply
     assert not any(x in reply for x in ("#","? p ","+ p ","pass/","impers/","cmp/","fut/")),reply
@@ -42,34 +42,23 @@ with TemporaryDirectory() as tmp:
     b.full = True
     session = ui.Session(b,auto=True)
     try:
-        # A question, a statement, both answers and all cancellation routes.
-        for cancel in ("нет","/cancel",""):
-            response = say("Маша в саду?")
-            assert "Выберите" in response,response
-            assert "Выберите" in say("да")
-            say(cancel)
-            assert not b.records and not session.choices and not session.draft
-        check("Маша в саду?","Что вы имели в виду?","Маша находится в саду?","У Маши есть сад?")
-        assert not b.records and say("1").startswith("неизвестно")
-        check("Вася в комнате?","Что вы имели в виду?","Вася находится в комнате?","У Васи есть комната?")
-        assert not b.records and "у Васи есть комната" in say("2")
-        check("Иван пишет письмо.","Что вы имели в виду?","Иван пишет письмо.","По словам Ивана")
-        assert not b.records and say("2")=="Запомнил."
-        assert b.records[1]["source"]=="REPORT"
-        say("/reset")
-        assert "Выберите" in say("Иван пишет письмо.")
-        assert say("1")=="Запомнил." and b.records[1]["source"]=="FACT"
+        check("Маша в саду?","неизвестно","в саду")
+        fact("Маша в саду.")
+        check("Маша в саду?","да","Ты это говорил: «Маша в саду».")
+        fact("Иван пишет письмо.")
+        assert b.records[2]["source"]=="FACT"
+        check("Иван пишет письмо?","да","Ты это говорил: «Иван пишет письмо».")
         say("/reset")
         fact("Вера спит.")
         fact("Миша читает.")
-        assert "Миша" not in check("Вера спит?","да","Вера спит.")
-        check("Вера не спит?","нет","Вера спит.")
+        assert "Миша" not in check("Вера спит?","да","Ты это говорил: «Вера спит».")
+        check("Вера не спит?","нет","Ты это говорил: «Вера спит».")
         check("Ира спит?","неизвестно","Ира спит")
         check("Где спит Вера?","неизвестно","где Вера спит")
         say("/reset")
         fact("Лена не пришла.")
-        check("Лена пришла?","нет","Лена не пришла.")
-        check("Лена не пришла?","да","Лена не пришла.")
+        check("Лена пришла?","нет","Лена не пришла».")
+        check("Лена не пришла?","да","Лена не пришла».")
         say("/reset")
         fact("Дима старше Олега.")
         fact("Олег старше Антона.")
@@ -98,7 +87,7 @@ with TemporaryDirectory() as tmp:
         check("Волк — это птица?","неизвестно","волк","птицы")
         assert not b.records and not b.evidence
         fact("Столица Франции — Лион.")
-        assert "Wikidata" not in check("Лион — столица Франции?","да","Лион — столица Франции")
+        assert "Wikidata" not in check("Лион — столица Франции?","да","Ты это говорил: «Столица Франции — Лион»")
         assert len(samples)==20
         # The proof for a later turn must use the resolved name, including edits.
         say("/reset")
