@@ -5,6 +5,23 @@ Result engine_ask(Engine *e,const char *question) {
     return engine_ask_card(e,q);
 }
 Result engine_ask_card(Engine *e,Card q) {
+    /* An unqualified positive observation can follow from a more specific
+       one. The converse needs an exact witness for the description. */
+    if(*q.residual) {
+        Card base=q;
+        *base.residual=0;
+        Result check=engine_ask_card(e,base);
+        if(check.answer!=1 || check.limited || q.claim.neg)
+            return (Result){.limited=check.limited};
+        for(Id i=1;i<=e->mem.count;i++) {
+            const Card *c=memory_get(&e->mem,i);
+            if(c->source==FACT && !c->missing && c->time==q.time &&
+               same_atom(c->claim,q.claim) && same_context(c,&q) &&
+               !strcmp(q.residual,c->residual))
+                return (Result){.answer=1,.proof={.n=1,.ids={i},.span={1}}};
+        }
+        return (Result){0};
+    }
     Result r={0};
     if(cache_get(&e->cache,e->mem.revision,q,&r)) return r;
     if(e->index.revision!=e->mem.revision)

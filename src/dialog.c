@@ -97,6 +97,11 @@ static bool parse_turn(Turn *t,char **w,int n) {
     Card *c=&t->card;
     Atom *a=&c->claim;
     int i=1;
+    if(i<n && *w[i]=='~') {
+        const char *rest=w[i++]+1;
+        if(!*rest || strlen(rest)>=sizeof c->residual)return false;
+        strcpy(c->residual,rest);
+    }
     if(t->ask && i<n && !strncmp(w[i],"asof/",5)) {
         Moment today;
         if(!moment_read(w[i++]+5,&today) || !today.date || today.part)return false;
@@ -147,6 +152,8 @@ static bool parse_turn(Turn *t,char **w,int n) {
     if(i>=n)return false;
     const char *kind=w[i++];
     if(*kind=='!') { a->neg=true; kind++; }
+    if(*c->residual && (a->neg || c->source!=FACT ||
+       (strcmp(kind,"p") && strcmp(kind,"r") && strcmp(kind,"h"))))return false;
     if(*c->participant.role && strcmp(kind,"p") && strcmp(kind,"r"))return false;
     if(!strcmp(kind,"p"))a->kind=PROPERTY;
     else if(!strcmp(kind,"m"))a->kind=MEMBER;
@@ -251,7 +258,7 @@ static Candidates find(const Dialog *d,unsigned k) {
             /* Untyped gaps can repeat a property value, unlike pronouns. */
             const char *name=(!wanted.gender && !*wanted.group && j==VALUE)
                              ?a->value:mention(c,j);
-            if(!*name)continue;
+            if(!*name || !strcmp(name,"~"))continue;
             if(k==OTHER && (!strcmp(name,q->subject) || !strcmp(name,q->value)))continue;
             if(wanted.gender && (!strcmp(name,"я") || !strcmp(name,"ты") ||
                !strcmp(name,"мы") || !strcmp(name,"вы")))continue;
@@ -305,8 +312,8 @@ static void record(Dialog *d,Id id,const Card *c) {
     char when[64],premise[64];
     moment_write(when,c->claim.when);
     moment_write(premise,c->premise.when);
-    fprintf(d->out,"\t%s\t%s\t%s\t%s\t%s\t%s\n",c->place.relation,c->place.object,
-            when,premise,c->participant.role,c->participant.object);
+    fprintf(d->out,"\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",c->place.relation,c->place.object,
+            when,premise,c->participant.role,c->participant.object,c->residual);
 }
 /* Project a field of a proven occurrence. Never join time and place
    across two events. Missing qualifiers in an open question are filters
@@ -328,6 +335,7 @@ static void open_answer(Dialog *d,const Turn *t) {
         const Card *c=memory_get(m,id);
         const Atom *a=&c->claim;
         if((c->source!=FACT && c->source!=CONDITION) || c->missing)continue;
+        if(*q->residual && strcmp(c->residual,q->residual))continue;
         bool passive=(t->target==WHEN || t->target==WHERE) && c->source==FACT &&
                      passive_match(goal,a);
         if(linked) {
@@ -389,10 +397,15 @@ static void open_answer(Dialog *d,const Turn *t) {
     if(d->wire) {
         static const char *keys[]={[WHO]="кто",[WHAT]="что",[WHERE]="где",[WHEN]="когда"};
         const char *key=t->target==ROLE?q->participant.role:keys[t->target];
+        if(t->target==WHAT && goal->kind==RELATION)key="что/acc";
         fprintf(d->out,"\037answers\t%s\t",key);
     }
     for(unsigned i=0;i<count;i++) {
-        if(d->wire)fprintf(d->out,"%u\t%s%s",ids[i],values[i],i+1<count?"\t":"");
+        if(d->wire) {
+            const Tag *tag=&d->tags[ids[i]-1][VALUE];
+            bool plural=t->target==WHAT && (tag->plural || tag->gender==gender("мн"));
+            fprintf(d->out,"%u\t%s%s%s",ids[i],values[i],plural?":мн":"",i+1<count?"\t":"");
+        }
         else fprintf(d->out,"%s%s",i?", ":"",values[i]);
     }
     fputc('\n',d->out);
@@ -492,7 +505,7 @@ static void finish(Dialog *d,Turn t,Id edit) {
         open_answer(d,&t);
     } else if(t.ask) {
         Result r=engine_ask_card(d->e,t.card);
-        if(!dated_result(d,&t,r)) {
+        if(*t.card.residual || !dated_result(d,&t,r)) {
             fprintf(d->out,"%s\n",label(r.answer));
             if(d->wire && (r.counter.n || r.limited))
                 fputs(r.limited?"\037limit\n":"\037conflict\n",d->out);
@@ -707,6 +720,20 @@ static bool command(Dialog *d,char **w,int n) {
     }
     if(n==1 && !strcmp(*w,"/cancel")) {
         d->waiting=false;
+        return true;
+    }
+    if(d->wire && n==1 && !strcmp(*w,"/actors")) {
+        /* Ask the existing reference index for compatible masculine subjects.
+           No hypothesis is tried against the reasoner. */
+        Turn saved=d->pending;
+        d->pending=(Turn){.card.claim.kind=RELATION};
+        d->pending.tags[SUBJECT].gender=gender("м");
+        Candidates names=find(d,SUBJECT);
+        d->pending=saved;
+        for(unsigned i=0;i<names.n;i++) {
+            Tag tag=describe(d,names.names[i]);
+            fprintf(d->out,"%s\t%d\t%s\n",names.names[i],tag.gender,tag.group);
+        }
         return true;
     }
     if(d->wire && n==1 && !strcmp(*w,"/unproven")) {

@@ -57,6 +57,15 @@ class PredicateKeys:
                 return ("fut/" if copula.tag.tense=="futr" else "")+self.base(tail[0])
         if head in ("cmp","pass","fut","when","upon"):
             return token
+        if kind=="p" and not tail:
+            # With a subject but no object prefer "стоять" over the
+            # impersonal and transitive analyses of the same surface form.
+            candidates = [p for p in self.morph.parse(head) if p.is_known and
+                          p.tag.POS=="VERB" and "indc" in p.tag]
+            if any("Impe" in p.tag for p in candidates):
+                ordinary = next((p for p in candidates if "intr" in p.tag and "Impe" not in p.tag),None)
+                if ordinary:
+                    return ("fut/" if ordinary.tag.tense=="futr" else "")+ordinary.normal_form
         comp = comparative(self.morph,head) if kind=="r" else None
         if comp or (kind=="r" and head in ("более","менее")):
             # The lexical item identifies the scale. Order flags come from

@@ -44,6 +44,7 @@ typedef struct {
     Id ref;
     unsigned missing;
     Participant participant;
+    char residual[3*WORD]; /* Descriptive words, not independent predicates. */
 } Card;
 static inline bool same_context(const Card *a,const Card *b) {
     return same_place(&a->place,&b->place) && same_participant(&a->participant,&b->participant);

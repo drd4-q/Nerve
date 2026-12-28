@@ -105,7 +105,10 @@ def complements(encoder, words, question, prior=None):
                 continue
             fields[k] = fields[k].replace("p","r")
             fields.append("что")
-        if role.endswith("/acc") and (fields[k].lstrip("!")!="r" or "tran" not in verb.tag):
+        # A transitive verb may govern a prepositional phrase without
+        # an overt direct object. Keep intransitive motion in the ordinary
+        # clause parser so the same atom is available inside conditions.
+        if role.endswith("/acc") and "tran" not in verb.tag:
             continue
         fields.insert(k,"^"+role+":"+target)
         return " ".join(fields)

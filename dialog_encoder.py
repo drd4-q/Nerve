@@ -12,10 +12,11 @@ import dialog_time as timing
 import dialog_open
 import dialog_events
 import dialog_readings
+import dialog_modifiers
 from knowledge import Knowledge
 from dialog_words import Words
 from dialog_ui import HELP, UNSUPPORTED, direct_reply, plain_result
-from dialog_gap import Clarification
+from dialog_gap import Clarification, person_subject
 from dialog_conditions import bind_rule, compile_rule
 from morph_actions import PredicateKeys, comparative, person_name, item_noun
 from dialog_guard import CardGuard, IncompleteCard, PRONOUN
@@ -37,7 +38,7 @@ class TooManyCards(ValueError):
 # Lexical classes for complements whose case alone is insufficient.
 PLACE_CASES = {"в":("loct","loc2","accs"), "на":("loct","loc2","accs"),
                "под":("ablt","accs"), "над":("ablt",), "перед":("ablt",),
-               "за":("ablt",), "около":("gent",), "возле":("gent",)}
+               "за":("ablt",), "у":("gent",), "около":("gent",), "возле":("gent",)}
 TIME_UNITS = set(("секунда минута час день неделя месяц год утро вечер ночь полдень полночь "
                   "понедельник вторник среда четверг пятница суббота воскресенье "
                   "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь").split())
@@ -121,8 +122,8 @@ class Encoder:
 
     def noun_list(self, words, case, negative=False, *, held=False):
         """Parse a whole list. Pronouns retain the exact case used by the speaker."""
-        if words==["кто"] and case=="nomn":
-            return ["кто"]
+        if len(words)==1 and words[0] in ("кто","что-то","кто-то") and case=="nomn":
+            return words.copy()
         if not words or len(words)%2==0 or any(w not in ("и",",") for w in words[1::2]):
             return []
         found = []
@@ -257,6 +258,11 @@ class Encoder:
         found = []
         for i,prep in enumerate(words[:-1]):
             prep = self.morph.parse(prep)[0].normal_form
+            # Without an independent event, "у + genitive" may be possession.
+            if prep=="у" and not any(p.tag.POS=="VERB" and "indc" in p.tag and
+                    p.normal_form!="быть" and w not in ("есть","нет")
+                    for w in words for p in self.morph.parse(w)):
+                continue
             if prep not in PLACE_CASES:
                 continue
             forms = [p for p in self.morph.parse(words[i+1]) if p.is_known and
@@ -290,6 +296,12 @@ class Encoder:
         # location as a fallback if that reading failed.
         if place.tag.case=="accs":
             return None
+        if not reading:
+            # A subjectless past neuter sound or event has no named actor.
+            marker = int(rest[:1]==["не"])
+            if len(rest)==marker+1 and dialog_events.form(self.morph,rest[marker],
+                    "VERB","indc","intr","past","neut"):
+                reading = Reading([f"{sign} {'!p' if marker else 'p'} ~ {rest[marker]}"])
         if not reading:
             # A bare noun in a place is an existential, as is "есть N".
             neg = rest[0]=="нет"
@@ -415,9 +427,9 @@ class Encoder:
 
     def relation_lists(self, text, *, split=False):
         body = text.rstrip(".!?").strip().lower()
-        if not re.fullmatch(r"[а-яёa-z0-9,\s]+", body):
+        if not re.fullmatch(r"(?:(?:что|кто)-то|[а-яёa-z0-9,\s])+",body):
             return None
-        words = re.findall(r"[а-яёa-z]+|[0-9]+|,", body)
+        words = re.findall(r"(?:что|кто)-то|[а-яёa-z]+|[0-9]+|,", body)
         question = text.endswith("?") or "ли" in words
         reading = self.clause(words,question)
         if not reading and split:
@@ -527,6 +539,14 @@ class Encoder:
         rule = self.conditional(text)
         if rule:
             return rule
+        core,residual = dialog_modifiers.separate(text,self.morph)
+        if residual:
+            draft = self.draft(core,previous)
+            if (len(draft.lines)!=1 or draft.joint or draft.residual or not re.fullmatch(
+                    r"[+?] (?:[@%^]\S+ |где |когда )*[prh] .+",draft.lines[0])):
+                raise IncompleteCard("Неясно, к какому факту относится описание.")
+            draft.text,draft.residual = text,residual
+            return draft
         dated = self.dated_draft(text,previous)
         if dated:
             return dated
@@ -594,6 +614,8 @@ def unpack(parts):
             if key=="when" and moment.clock!="-":
                 h,m = map(int,moment.clock.split(":"))
                 card["time"] = 60*h+m
+    if len(parts)>21 and parts[21]:
+        card["residual"] = parts[21].split(",")
     return int(parts[0]),card
 
 
@@ -672,7 +694,7 @@ class Backend:
             return re.sub(r"\S+",lambda m: next(words[m[0]],m[0]) if m[0] in words else m[0],message)
         return message
 
-    def send(self, line):
+    def send(self, line, residual=()):
         # Preview keeps the wording. The wire carries canonical predicates,
         # including for directly typed cards in the encoder interface.
         original = line
@@ -714,7 +736,12 @@ class Backend:
         # A choice of antecedent is not a new assertion. Keep the original
         # verb form for that turn even if the final input is just a name.
         source = self.pending_forms if self.waiting else original
-        self.child.stdin.write(line+"\n")
+        wire = line
+        if residual:
+            wire = line[:2]+"~"+",".join(residual)+" "+line[2:]
+            if len(wire.encode())>=2047:
+                raise ValueError("Слишком длинное описание.")
+        self.child.stdin.write(wire+"\n")
         self.child.stdin.flush()
         output, applied = [], []
         for s in self.child.stdout:
@@ -740,7 +767,7 @@ class Backend:
             if s.startswith("\x1fanswers\t"):
                 if s.startswith("\x1fanswers\tasof\t"):
                     self.proof = [int(s.split("\t")[2])]
-                output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar))
+                output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar,self.utterances))
             elif s.startswith("\x1fproof"):
                 self.proof = [int(i) for i in s.split()[1:]]
             elif s.startswith("\x1fconflict"):
@@ -772,7 +799,7 @@ class Backend:
         if not fact or fact["source"]!="FACT" or idx not in self.evidence:
             return None
         def key(card):
-            return {**card,"claim":{**card["claim"],"neg":False}}
+            return {**{k:v for k,v in card.items() if k!="residual"},"claim":{**card["claim"],"neg":False}}
         if key(fact)!=key(self.question_card):
             return None
         original = self.utterances.get(idx)
@@ -846,6 +873,7 @@ class Draft:
     main_event: int | None = None
     neural: bool = False
     selected: bool = False
+    residual: tuple = ()
 
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
@@ -875,7 +903,14 @@ class Draft:
         bound,links = bind_rule(self.text,lines,self.guard) if self.guard else (lines,[])
         if self.guard:
             backend.validate(bound)
-            self.guard.check(self.text,lines,edited=edited,replacements=replacements)
+            core = self.text
+            if self.residual:
+                core,rest = dialog_modifiers.separate(self.text,self.guard.morph)
+                if (rest!=self.residual or len(lines)!=1 or not re.fullmatch(
+                        r"[+?] (?:[@%^]\S+ |где |когда )*[prh] .+",lines[0]) or
+                        len((lines[0]+",".join(rest)).encode())>2040):
+                    raise IncompleteCard("Не удалось сохранить описание.")
+            self.guard.check(core,lines,edited=edited,replacements=replacements)
         if not edited:
             missing = set(PRONOUN.findall(self.text.lower())) - set(PRONOUN.findall(" ".join(lines).lower()))
             if missing:
@@ -916,6 +951,8 @@ class Draft:
             return
         print("Карточка" if len(self.lines)==1 else "Карточки")
         print("\n".join(self.lines) or "Нет разбора.")
+        if self.residual:
+            print("Остаток · "+", ".join(self.residual))
         if self.links:
             print(", ".join(self.links))
         print("Подтвердить? да / нет / исправленная карточка")
@@ -1131,15 +1168,27 @@ class Session:
             return
         if not resolved and self.check_gap(commands):
             return
+        if not resolved:
+            people = person_subject(commands,self.backend)
+            if people is not None:
+                if len(people)!=1 or not people[0][1]:
+                    self.clarifying = Clarification(commands.copy(),people=tuple(n for n,_ in people))
+                    self.clarifying.prompt(self.backend.keys.morph)
+                    return
+                # Bind only the subject. C still resolves object pronouns.
+                commands = [re.sub(r"(?<=r )он(?::\S+)?(?= )",lambda _:people[0][0],line)
+                            for line in commands]
         multi = len(d.lines)>1
         if multi:
             self.backend.send("/begin")
         messages = []
         d.applied = []
         for cmd in commands:
-            out, records = self.backend.send(cmd)
+            out, records = self.backend.send(cmd,d.residual)
             if cmd.startswith("?") and not d.editing:
                 out = self.backend.answer_text(out,cmd)
+                if self.backend.full and d.residual and out.startswith("неизвестно\n") and not self.backend.problem:
+                    out = "неизвестно\nНет подтверждения с уточнением «"+" ".join(d.residual)+"».\n"
             if self.backend.waiting and not multi:
                 if (not d.editing and not self.gap and cmd.startswith("? ")
                         and self.backend.send("/unproven")[0].strip()=="EMPTY"):
@@ -1271,7 +1320,7 @@ class Session:
 
     def compare(self, draft):
         """Only offer plausible readings that can change a confident answer."""
-        if draft.joint or not self.encoder:
+        if draft.joint or draft.residual or not self.encoder:
             return False
         first = draft.bound or draft.lines
         words = self.backend.words

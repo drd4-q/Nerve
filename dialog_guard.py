@@ -105,11 +105,22 @@ class CardGuard:
                 covered.add(words[start])
         if lines[0].startswith("? ") and "если" not in tokens:
             required = set(tokens) & {"где","когда","кто"}
+            if "кто-то" in text.lower() and "кто" not in text.lower().replace("кто-то",""):
+                required.discard("кто")
             targets = covered | ({"кто"} if any(a.subject=="кто" for a in atoms) else set())
             if required!=targets and text:
                 raise IncompleteCard("Проверьте поле вопроса «"+"», «".join(sorted(required ^ targets))+"».")
         predicates = set()
         problems = []
+        if "почти" in tokens or any(x=="чуть" and y=="не" for x,y in zip(tokens,tokens[1:])):
+            raise IncompleteCard("Не могу утверждать, что действие произошло или не произошло.")
+        # An intention and its infinitive complement are not separate events.
+        if ({"хотеть","обещать","пообещать"} & set(source) and
+                any(self.form(w)[1]=="INFN" for w in original)):
+            for atom in atoms:
+                if atom.kind in ("p","r") and self.form(atom.action or atom.value)[0] not in (
+                        "хотеть","обещать","пообещать"):
+                    raise IncompleteCard("Нельзя записать намерение или обещание как выполненное действие.")
         for field in speakers:
             covered.update(self.keys(field))
         for a in atoms:
@@ -127,16 +138,20 @@ class CardGuard:
             covered.update(subject+action+value)
             if a.place:
                 relation,location = a.place
-                target = self.form(location)[0]
                 cases = {"на":("loct","loc2"),"в":("loct","loc2"),
-                         "за":("ablt",),"под":("ablt",)}.get(relation)
-                matches = any(self.form(w)[0]==relation and
-                              (source[i+1]==target or target in self.noun_lemmas(tokens[i+1])) and
-                              (not cases or any(p.tag.case in cases and "Abbr" not in p.tag
-                                                for p in self.morph.parse(tokens[i+1])))
-                              for i,w in enumerate(tokens[:-1]))
+                         "за":("ablt",),"под":("ablt",),"над":("ablt",),"перед":("ablt",),
+                         "у":("gent",),"около":("gent",),"возле":("gent",)}.get(relation)
+                # Check the lemma and the case on the SAME parse. In "на поляне"
+                # the nominative of a different noun may have a higher score.
+                matches = [i+1 for i,w in enumerate(tokens[:-1]) if self.form(w)[0]==relation
+                           and any(p.is_known and p.tag.POS=="NOUN" and "Abbr" not in p.tag and
+                                   (not cases or p.tag.case in cases) and
+                                   p.normal_form.replace("ё","е")==location.lower().replace("ё","е")
+                                   for p in self.morph.parse(tokens[i+1]))]
                 if text and not matches:
                     problems.append(f"Не совпадает место «{relation} {location}».")
+                for index in matches:
+                    covered.add(source[index])
                 for part in a.place:
                     covered.update(self.keys(part))
             if a.participant:

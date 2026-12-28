@@ -18,6 +18,8 @@ class Words:
     def noun(self, word, case="nomn"):
         if "+" in word:
             return " и ".join(self.noun(x,case) for x in word.split("+"))
+        if word=="~":
+            return ""
         if word=="_":
             return "кто-то"
         if word in ("что","кто","это"):
@@ -77,7 +79,7 @@ class Words:
             body += " "+dialog_open.place(":".join(a.place),self.morph)
         if when:
             body += " "+dialog_open.moment(when,{})
-        return body
+        return body.strip()
 
     def line(self, line):
         """Render a previously validated command, without its protocol fields."""

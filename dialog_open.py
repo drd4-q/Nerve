@@ -9,7 +9,7 @@ ROLES = {"на что":"на/acc", "кому":"datv", "с кем":"с", "чем"
 TARGETS = {"кто", "где", "когда", "что"} | {"^"+role+":"+q.split()[-1] for q,role in ROLES.items()}
 # The user's "я" is "ты" when nerve answers, and the other way round.
 SPEAKER = {"я":"ты","ты":"я","мы":"вы","вы":"мы","меня":"тебя","тебя":"меня"}
-CASES = {"в":"loct","на":"loct","за":"ablt","под":"ablt","перед":"ablt",
+CASES = {"у":"gent","в":"loct","на":"loct","за":"ablt","под":"ablt","перед":"ablt",
          "над":"ablt","возле":"gent","около":"gent"}
 
 
@@ -22,6 +22,16 @@ def parse_object(encoder, body):
         owner = encoder.noun_list(words[1:2],"gent")
         if owner:
             return [f"? h {owner[0]} что"]
+    # With an explicit object gap, the nominative after the verb is
+    # the actor, not a second missing object.
+    site = encoder.place_phrase(words)
+    rest = site[0] if site else words
+    j = int(rest[:1]==["не"])
+    if (len(rest)==j+2 and encoder.noun_list(rest[-1:],"nomn") and
+            dialog_events.form(encoder.morph,rest[j],"VERB","indc","tran")):
+        words = [rest[-1]]+rest[:-1]
+        if site:
+            words += [site[1],site[2].word]
     special = dialog_events.complements(encoder,["что"]+words,True)
     if special:
         return [special]
@@ -61,10 +71,10 @@ def parse(encoder, text):
         return [" ".join(fields)]
     if asked.split()[:1]==["что"] and not text.endswith("."):
         return parse_object(encoder,asked)
-    markers = re.findall(r"\b(?:кто|где|когда)\b", body)
+    markers = re.findall(r"\b(?:кто|где|когда)\b(?!-то)", body)
     if not markers or not (text.endswith("?") or body.split()[:1]==markers[:1] and not text.endswith(".")):
         return None
-    if len(markers)!=1 or not re.fullmatch(r"[а-яёa-z0-9\s]+",body):
+    if len(markers)!=1 or not re.fullmatch(r"(?:(?:что|кто)-то|[а-яёa-z0-9\s])+",body):
         raise IncompleteCard("Спросите об одном поле одного события.")
     target = markers[0]
     words = asked.split()
@@ -74,6 +84,8 @@ def parse(encoder, text):
         return [event]
     reading = encoder.clause(words,True)
     if not reading and target=="где" and len(words)==1:
+        if dialog_events.form(encoder.morph,words[0],"VERB","indc","intr","past","neut"):
+            return [f"? где p ~ {words[0]}"]
         # A bare request for a location corresponds to a locative existential.
         nouns = encoder.noun_list(words,"nomn")
         if nouns:
@@ -90,10 +102,19 @@ def parse(encoder, text):
     return ["? "+target+" "+line[2:]]
 
 
-def place(raw, morph):
+def place(raw, morph, source=""):
     prep, noun = raw.split(":",1)
     prep,_,role = prep.partition("/")
     case = "accs" if role=="acc" else CASES.get(prep)
+    if case and source:
+        # Reuse the attested case and number. Both "столу" and "столе"
+        # have locative readings, but they are not interchangeable.
+        words = re.findall(r"[^\W\d_]+",source)
+        for a,b in zip(words,words[1:]):
+            if a.casefold()==prep and any(p.is_known and p.tag.POS=="NOUN" and
+                    p.normal_form==noun.lower() and (p.tag.case==case or
+                    (case=="loct" and p.tag.case=="loc2")) for p in morph.parse(b)):
+                return prep+" "+b
     if case:
         form = next((p for p in morph.parse(noun) if p.tag.POS=="NOUN"
                      and p.normal_form==noun.lower() and p.is_known),None)
@@ -160,7 +181,7 @@ def date_words(text,morph):
     return result
 
 
-def render(line,morph,calendar):
+def render(line,morph,calendar,utterances=None):
     _,target,*items = line.rstrip("\n").split("\t")
     answers = []
     for idx,value in zip(items[::2],items[1::2],strict=True):
@@ -168,13 +189,25 @@ def render(line,morph,calendar):
             answer = participant(target,value,morph)
             if answer:
                 answers.append(answer)
+        elif target in ("что","что/acc"):
+            noun,_,tag = value.partition(":")
+            if noun in SPEAKER:
+                answers.append(SPEAKER[noun])
+                continue
+            case = "accs" if target=="что/acc" else "nomn"
+            forms = [p for p in morph.parse(noun) if p.is_known and p.tag.POS=="NOUN"
+                     and "Abbr" not in p.tag and p.normal_form==noun.lower()]
+            form = max(forms,key=lambda p:(noun.istitle() and "Name" in p.tag,p.score),default=None)
+            changed = form and form.inflect({case,"plur"} if tag=="мн" else {case})
+            word = changed.word if changed else noun
+            answers.append(word.capitalize() if noun.istitle() else word)
         elif target=="asof":
             day = timing.from_token("@"+value).day
             delta = (timing.date.fromisoformat(day)-timing.TODAY).days
             label = next((k for k,v in timing.DAYS.items() if v==delta),day)
             answers.append(f"да (по факту за {label})")
         elif target=="где":
-            answers.append(place(value,morph))
+            answers.append(place(value,morph,(utterances or {}).get(int(idx),"")))
         elif target=="когда":
             answers.append(moment(value,calendar.get(int(idx),{})))
         else:
