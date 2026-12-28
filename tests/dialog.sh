@@ -297,3 +297,10 @@ diff -u - "$tmp/branch" <<'END'
     #7 лёд растаял
     #6 трап опущен
 END
+
+# Qualified negative evidence must not leak to another description,
+# the unrestricted atom, or a rule whose premise lacks that description.
+printf '%s\n' '+ ~снова !r Нина открыла окно' '? r Нина открыла окно' '? ~снова r Нина открыла окно' '? ~снова !r Нина открыла окно' '? ~вчера r Нина открыла окно' '+ if !r Нина открыла окно > p двор тихий' '? p двор тихий' '+ ~снова r Нина открыла окно' '? ~снова r Нина открыла окно' | "$app" dialog --manual > "$tmp/qualified"
+grep -E '^(да|нет|неизвестно)$' "$tmp/qualified" > "$tmp/got"
+printf '%s\n' неизвестно нет да неизвестно неизвестно неизвестно > "$tmp/want"
+diff -u "$tmp/want" "$tmp/got"

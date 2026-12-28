@@ -11,6 +11,7 @@ from pathlib import Path
 import dialog_time as timing
 import dialog_open
 import dialog_events
+import dialog_fields
 import dialog_readings
 import dialog_modifiers
 import dialog_clauses
@@ -59,7 +60,7 @@ class Reading:
 
 
 class Encoder:
-    def __init__(self):
+    def __init__(self, checkpoint="tiny7000/model.pt"):
         # The existing local encoder modules use relative paths and change cwd.
         # Keep the CLI and feedback paths independent of that convention.
         pointer = DATA / "pointer"
@@ -71,7 +72,12 @@ class Encoder:
             from safeguards import extract, morph
             from morph7000 import decode
             torch.set_num_threads(2)
-            ck = torch.load("tiny7000/model.pt", map_location="cpu", weights_only=True)
+            ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            if ck.get("fields_version"):
+                from extended import DialogTiny, VERSION, extract
+                if ck["fields_version"]!=VERSION:
+                    raise ValueError("Неизвестная версия полей encoder.")
+                Tiny = DialogTiny
             net = Tiny(len(ck["ops"]), False)
             net.load_state_dict(ck["model"])
             self.pair = net.eval(), ck["ops"]
@@ -609,11 +615,19 @@ class Encoder:
         mention = pronouns[0] if len(pronouns)==1 and pronouns[0] in (
             "я","ты","мы","вы","он","она","оно","они") else ""
         lines = []
-        for c in cards:
+        extensions = pred.get("fields")
+        indices,descriptions = [],[]
+        for j,c in enumerate(cards):
             a = c["claim"].copy()
             tokens = ["?" if question else "+"]
             if c["time"] >= 0:
                 tokens.append("@"+str(c["time"]))
+            if extensions is not None:
+                words=self.tokens(row)
+                ext=dialog_fields.decode(words,extensions[j],self.morph)
+                dialog_fields.attach(tokens,a,ext)
+                indices.append(ext["rest"])
+                descriptions.append(tuple(words[i].lower() for i in ext["rest"]))
             if c["source"] == "RUMOR":
                 tokens.append("U")
             if c["source"] == "REPORT":
@@ -624,7 +638,8 @@ class Encoder:
             if a["kind"] == "SAID":
                 tokens += [">", self.atom(c["premise"], tags=False)]
             lines.append(" ".join(tokens))
-        return Draft(text, context, lines, neural=True)
+        return Draft(text, context, lines, neural=True, field_indices=indices,
+                     field_descriptions=descriptions)
 
 
 def unpack(parts):
@@ -907,10 +922,15 @@ class Draft:
     residual: tuple = ()
     parts: list = field(default_factory=list)
 
+    field_indices: list = field(default_factory=list)
+    field_descriptions: list = field(default_factory=list)
+
     def descriptions(self):
+        if any(self.field_descriptions):
+            return self.field_descriptions
         if not self.parts:
             return [self.residual]*len(self.lines)
-        return [part.residual for part in self.parts for _ in part.lines]
+        return [rest for part in self.parts for rest in part.descriptions()]
 
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
@@ -951,6 +971,13 @@ class Draft:
         elif self.guard:
             backend.validate(bound)
             core = self.text
+            if any(self.field_descriptions):
+                if len(lines)!=len(self.field_descriptions) or self.residual:
+                    raise IncompleteCard("Уточните, к чему относится описание.")
+                core=dialog_fields.check_text(core,self.field_indices,self.field_descriptions)
+                for line,rest in zip(lines,self.field_descriptions,strict=True):
+                    if rest:
+                        backend.validate([line[:2]+"~"+",".join(rest)+" "+line[2:]])
             if self.residual:
                 core,rest = dialog_modifiers.separate(self.text,self.guard.morph)
                 if (rest!=self.residual or len(lines)!=1 or not re.fullmatch(
@@ -1369,7 +1396,7 @@ class Session:
 
     def compare(self, draft):
         """Only offer plausible readings that can change a confident answer."""
-        if draft.joint or draft.residual or draft.parts or not self.encoder:
+        if draft.joint or any(draft.descriptions()) or draft.parts or not self.encoder:
             return False
         first = draft.bound or draft.lines
         words = self.backend.words

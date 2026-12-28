@@ -21,7 +21,8 @@ void facts_build_with_properties(Facts *f,const Memory *m,const Properties *prop
     for(Id i=1;i<=m->count;i++) {
         const Card *c=memory_get(m,i);
         if(c->missing) { f->incomplete=true; continue; }
-        if(c->source==AND_PART) continue;
+        /* A qualified denial cannot disprove the unqualified predicate. */
+        if(c->source==AND_PART || (c->claim.neg && *c->residual)) continue;
         if(c->source==RUMOR || c->source==REPORT) {
             unsigned b=bucket(&c->claim);
             f->next[i]=f->ignored[b];
@@ -61,7 +62,7 @@ bool facts_in_scope(const Facts *f,const Memory *m,Id id,FactScope scope) {
 }
 bool facts_active(const Facts *f,const Memory *m,Id id,int time) {
     const Card *c=memory_get(m,id);
-    if(!c || c->missing || c->source!=FACT || c->time>time) return false;
+    if(!c || c->missing || (c->claim.neg && *c->residual) || c->source!=FACT || c->time>time) return false;
     if(c->time<0 || c->time==time) return true;
     if(!f->stable[id]) return false;
     /* A later assignment replaces the old value even when its hash differs.

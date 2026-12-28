@@ -91,3 +91,21 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         backend.close()
 print(f"Полнота карточек — принято {len(valid)}, отклонено {len(invalid)}. Уточнение и память проверены.")
+
+# A displaced or omitted relation must not become a yes/no assertion.
+for text, line in [
+    ("Чем Олег вымыл пол?", "? r Олег вымыл пол"),
+    ("Олег пошёл к вокзалу.", "+ r Олег пошёл вокзал"),
+    ("Таня отправилась на ярмарку.", "+ r Таня отправилась ярмарка"),
+    ("Кирилл тоже не видел Майю.", "+ !r Кирилл видел Майя")]:
+    try:
+        guard.check(text,[line])
+    except IncompleteCard:
+        continue
+    raise AssertionError(text)
+for text,line in [
+    ("Чем Олег вымыл пол?", "? ^ablt:чем r Олег вымыл пол"),
+    ("Таня отправилась на ярмарку.", "+ r Таня отправилась/на ярмарка"),
+    ("Сад просторнее, чем двор?", "? r сад просторнее двор"),
+    ("Игорь встретил Антонину.", "+ r Игорь встретил Антонина")]:
+    guard.check(text,[line])

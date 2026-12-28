@@ -158,7 +158,7 @@ static bool parse_turn(Turn *t,char **w,int n) {
     if(i>=n)return false;
     const char *kind=w[i++];
     if(*kind=='!') { a->neg=true; kind++; }
-    if(*c->residual && (a->neg || c->source!=FACT ||
+    if(*c->residual && (c->source!=FACT ||
        (strcmp(kind,"p") && strcmp(kind,"r") && strcmp(kind,"h"))))return false;
     if(*c->participant.role && strcmp(kind,"p") && strcmp(kind,"r"))return false;
     if(!strcmp(kind,"p"))a->kind=PROPERTY;
@@ -380,7 +380,7 @@ static void open_answer(Dialog *d,const Turn *t) {
         const Card *c=memory_get(m,id);
         const Atom *a=&c->claim;
         if((c->source!=FACT && c->source!=CONDITION) || c->missing)continue;
-        if(*q->residual && strcmp(c->residual,q->residual))continue;
+        if((*q->residual || a->neg) && strcmp(c->residual,q->residual))continue;
         bool passive=(t->target==WHEN || t->target==WHERE) && c->source==FACT &&
                      passive_match(goal,a);
         char *answer=values[count];
@@ -425,6 +425,7 @@ static void open_answer(Dialog *d,const Turn *t) {
         while(i<count && strcmp(answer,values[i]))i++;
         if(i<count)continue;
         Card bound={.claim=*a,.place=c->place,.participant=c->participant,.time=-1};
+        if(*q->residual)strcpy(bound.residual,q->residual);
         Result r=engine_ask_card(d->e,bound);
         if(r.answer!=1 || r.limited)continue;
         if(*c->participant.role && !a->neg) {

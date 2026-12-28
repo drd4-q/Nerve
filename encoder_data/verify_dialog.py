@@ -5,7 +5,7 @@ import random
 import re
 import sys
 from collections import Counter
-from build_dialog import BASE, OUT, parse, PREPS, NAMES, FRAMES, save
+from build_dialog import BASE, OUT, parse, PREPS, NAMES, FRAMES, save, surface_prep
 sys.path.insert(0,str(BASE))
 import model as model
 from corpus import load, memory, check_card
@@ -81,7 +81,7 @@ def validate(row):
         role=other["role"]
         prep,_,ending=role.partition("/")
         if ending:
-            assert word("prep")==prep and pos["prep"]+1==pos["arg"]
+            assert word("prep")==surface_prep(prep,word("arg")) and pos["prep"]+1==pos["arg"]
         assert case_of("arg",other["object"],PREPS[prep] if ending else role)
     assert ("site" in pos)==("place" in ex)
     if "site" in pos:

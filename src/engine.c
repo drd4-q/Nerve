@@ -8,19 +8,28 @@ Result engine_ask_card(Engine *e,Card q) {
     /* An unqualified positive observation can follow from a more specific
        one. The converse needs an exact witness for the description. */
     if(*q.residual) {
-        Card base=q;
-        *base.residual=0;
-        Result check=engine_ask_card(e,base);
-        if(check.answer!=1 || check.limited || q.claim.neg)
-            return (Result){.limited=check.limited};
+        /* Exact descriptions may prove either sign. A denial with a
+           modifier is never in the index of unrestricted facts. */
+        if(q.source!=FACT || q.missing)return (Result){0};
+        Id yes=0,no=0;
         for(Id i=1;i<=e->mem.count;i++) {
             const Card *c=memory_get(&e->mem,i);
-            if(c->source==FACT && !c->missing && c->time==q.time &&
-               same_atom(c->claim,q.claim) && same_context(c,&q) &&
-               !strcmp(q.residual,c->residual))
-                return (Result){.answer=1,.proof={.n=1,.ids={i},.span={1}}};
+            if(c->source!=FACT || c->missing || c->time!=q.time ||
+               !same_key(c->claim,q.claim) || !same_context(c,&q) ||
+               strcmp(q.residual,c->residual))continue;
+            if(c->claim.neg)no=i;
+            else yes=i;
         }
-        return (Result){0};
+        if((!yes && !no) || (yes && no))return (Result){0};
+        if(yes) {
+            Card base=q;
+            *base.residual=0;
+            base.claim.neg=false;
+            Result check=engine_ask_card(e,base);
+            if(check.answer!=1 || check.limited)return (Result){.limited=check.limited};
+        }
+        return (Result){.answer=(q.claim.neg ? no : yes)?1:-1,
+                        .proof={.n=1,.ids={yes?yes:no},.span={1}}};
     }
     Result r={0};
     if(cache_get(&e->cache,e->mem.revision,q,&r)) return r;

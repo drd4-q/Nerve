@@ -89,7 +89,12 @@ class CardGuard:
                 if p.tag.POS=="NOUN" and p.score==parses[0].score}
 
     def keys(self, field):
-        return [self.form(w)[0] for w in TOKEN.findall(field)]
+        # Input words can be oblique. Only card fields are already in
+        # canonical form, even when another name has that inflected spelling.
+        return [w.lower().replace("ё","е") if w.istitle() and any(
+                    "Name" in p.tag and p.tag.case=="nomn" and p.normal_form==w.lower()
+                    for p in self.morph.parse(w)) else self.form(w)[0]
+                for w in TOKEN.findall(field)]
 
     def check(self, text, lines, *, edited=False, replacements=()):
         text = verify_time(text,lines,self.morph)
@@ -111,6 +116,17 @@ class CardGuard:
             if "кто-то" in text.lower() and "кто" not in text.lower().replace("кто-то",""):
                 required.discard("кто")
             targets = covered | ({"кто"} if any(a.subject=="кто" for a in atoms) else set())
+            # pymorphy also tags instrumental «чем» as a conjunction.
+            # Only a comparative predicate licenses the conjunction here.
+            comparison = any(comparative(self.morph,a.action.split("/")[0])
+                             or a.action.split("/")[0] in ("более","менее")
+                             for a in atoms if a.action)
+            for role,marker in (("ablt","чем"),("datv","кому"),("с","кем")):
+                if marker in tokens and not (marker=="чем" and
+                        (comparison or "чём" in required)):
+                    required.add(marker)
+                if any(a.participant==(role,marker) for a in atoms):
+                    targets.add(marker)
             if required!=targets and text:
                 raise IncompleteCard("Проверьте поле вопроса «"+"», «".join(sorted(required ^ targets))+"».")
         if "чём" in covered:
@@ -152,6 +168,23 @@ class CardGuard:
                 if not (a.kind=="r" and repeated):
                     problems.append(f"Совпали субъект и значение «{a.subject}» и «{a.value}».")
             covered.update(subject+action+value)
+            # Object case can disambiguate an oblique name or a noun whose
+            # most likely isolated reading is an abbreviation or a verb.
+            if a.subject.istitle() and a.kind in ("p","r","s"):
+                for i,word in enumerate(original):
+                    if word==a.subject and any("Name" in p.tag and p.tag.case=="nomn"
+                            for p in self.morph.parse(word)):
+                        argument_positions.add(i)
+                        break
+            if a.kind=="r" and a.value.isalpha():
+                case={"в":"accs","на":"accs","к":"datv","с":"gent",
+                      "от":"gent","из":"gent"}.get(a.action.split("/")[-1],"accs")
+                for i,word in enumerate(tokens):
+                    if any(p.is_known and p.tag.POS=="NOUN" and p.tag.case==case and
+                           "Abbr" not in p.tag and p.normal_form.replace("ё","е")==a.value.lower().replace("ё","е")
+                           for p in self.morph.parse(word)):
+                        argument_positions.add(i)
+                        break
             if a.place:
                 relation,location = a.place
                 cases = {"на":("loct","loc2"),"в":("loct","loc2"),
@@ -175,7 +208,7 @@ class CardGuard:
                 prep = role.partition("/")[0] if role.endswith(("/acc","/gent","/datv")) or role=="с" else ""
                 case = ("accs" if role.endswith("/acc") else "gent" if role.endswith("/gent")
                         else "datv" if role=="к/datv" else "ablt" if role=="с" else role)
-                target = self.form(other)[0]
+                target = other.lower().replace("ё","е")
                 matches = False
                 for i,w in enumerate(tokens):
                     before = tokens[i-1] if i else ""
@@ -288,17 +321,32 @@ class CardGuard:
                     line.startswith(("+ if ","? if ")) for line in lines)):
                 lost.append(word)
                 continue
+            if i in argument_positions:
+                continue
+            # A destination is not a direct object. Check the governing
+            # preposition against the actual noun, not just the bag of words.
+            prep = {"во":"в","ко":"к","со":"с"}.get(word,word)
+            cases = {"в":"accs","на":"accs","к":"datv","с":"gent","из":"gent","от":"gent"}
+            if prep in cases and i+1<len(tokens):
+                forms_here = {p.normal_form.replace("ё","е") for p in self.morph.parse(tokens[i+1])
+                              if p.is_known and p.tag.POS=="NOUN" and p.tag.case==cases[prep]}
+                for atom in atoms:
+                    if (atom.kind=="r" and atom.value.lower().replace("ё","е") in forms_here
+                            and not atom.action.endswith("/"+prep)
+                            and not atom.place and not atom.participant
+                            and ":на:" not in atom.action):
+                        lost.append(word)
+                        break
             # A capital letter after a noun can distinguish two entities.
             label = i and len(word)==1 and original[i].isupper() and forms[i-1][1]=="NOUN"
-            if not label and word not in RELATORS and pos in ("PREP","CONJ","PRCL","INTJ"):
+            if not label and word not in RELATORS and (pos in ("PREP","CONJ","INTJ")
+                    or (pos=="PRCL" and word in ("ли","же","ведь","вот"))):
                 continue
             if edited and PRONOUN.fullmatch(word):
                 # Explicit user resolution is archived separately by Draft.save.
                 continue
             # A verb accidentally copied as a class or participant is still lost.
             if pos=="NOUN" and covered.intersection(self.noun_lemmas(original[i])):
-                continue
-            if i in argument_positions:
                 continue
             if key not in covered or (pos in ("VERB","PRTS","COMP") and key not in predicates):
                 lost.append(word)

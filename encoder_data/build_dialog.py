@@ -61,6 +61,13 @@ def inflect(word, pos, tags):
     raise ValueError((word,tags))
 
 
+def surface_prep(prep, word):
+    # Russian с + consonant clusters ст-, ск-, сп- etc.
+    if prep=="с" and word.startswith(("ст","ск","сп","сл","сн","зд","зв")):
+        return "со"
+    return prep
+
+
 def event(group,frame,held):
     pick = R.choice
     g = R.randrange(2)
@@ -80,7 +87,7 @@ def event(group,frame,held):
     value = ""
     def arg(role,word,case,prep="",name=None):
         extra["participant"] = {"role":role,"object":name or noun(word,case)}
-        blocks["a"] = ([("prep",prep)] if prep else [])+[("arg",word)]
+        blocks["a"] = ([("prep",surface_prep(prep,word))] if prep else [])+[("arg",word)]
     if group in ("tool","recipient","carry","source","objects"):
         value = noun(frame[-1] if group=="objects" else frame[1],"accs")
         blocks["o"] = [("o",frame[-1] if group=="objects" else frame[1])]
