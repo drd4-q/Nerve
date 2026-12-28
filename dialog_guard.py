@@ -117,7 +117,10 @@ class CardGuard:
         # Existential negation and counted objects govern the genitive.
         genitive=(atom.kind=="p" and atom.neg and atom.value=="есть") or atom.action=="количество"
         case="gent" if genitive else "nomn"
-        mentions={n for w in words for k,n in self.noun_numbers(w,case) if k in lemmas}
+        # A prepositional complement can look like a plural nominative.
+        mentions={n for i,w in enumerate(words)
+                  if not i or self.form(words[i-1])[1]!="PREP"
+                  for k,n in self.noun_numbers(w,case) if k in lemmas}
         return mentions=={"plur"}
 
     def check(self, text, lines, *, edited=False, replacements=()):
