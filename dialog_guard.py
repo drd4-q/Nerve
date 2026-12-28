@@ -99,22 +99,25 @@ class CardGuard:
                 for w in TOKEN.findall(field)]
 
     @lru_cache(maxsize=4096)
-    def nominatives(self,word):
+    def noun_numbers(self,word,case):
         return frozenset((p.normal_form.replace("ё","е"),p.tag.number)
                          for p in self.morph.parse(word.lower())
                          if p.is_known and p.tag.POS=="NOUN" and "Abbr" not in p.tag
-                         and p.tag.case=="nomn")
+                         and p.tag.case==case)
 
     def lost_plural(self,atom,words):
         # Compare nominative mentions of this noun only. A singular member
         # of a coordinated subject need not agree with the plural verb.
         if atom.plural or not atom.subject.isalpha() or atom.kind not in ("r","p","m"):
             return False
-        forms=self.nominatives(atom.subject)
+        forms=self.noun_numbers(atom.subject,"nomn")
         if not forms or any(n=="plur" for _,n in forms):
             return False
         lemmas={k for k,_ in forms}
-        mentions={n for w in words for k,n in self.nominatives(w) if k in lemmas}
+        # Existential negation and counted objects govern the genitive.
+        genitive=(atom.kind=="p" and atom.neg and atom.value=="есть") or atom.action=="количество"
+        case="gent" if genitive else "nomn"
+        mentions={n for w in words for k,n in self.noun_numbers(w,case) if k in lemmas}
         return mentions=={"plur"}
 
     def check(self, text, lines, *, edited=False, replacements=()):
