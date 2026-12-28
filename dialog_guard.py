@@ -23,6 +23,7 @@ class Atom:
     value: str
     place: tuple = ()
     participant: tuple = ()
+    plural: bool = False
 
 
 def fields(lines):
@@ -47,10 +48,11 @@ def fields(lines):
                 speakers.append(item[2:])
             elif item not in ("if","U","&",">","где","когда","куда","откуда","на-ком","на-чём"):
                 kind = item.lstrip("!")
-                subject = next(words).partition(":")[0]
+                subject,_,tag = next(words).partition(":")
                 action = next(words) if kind in ("r","s") else ""
                 value = "" if kind=="s" else next(words).partition(":")[0]
-                atoms.append(Atom(kind,item.startswith("!"),subject,action,value,place,participant))
+                atoms.append(Atom(kind,item.startswith("!"),subject,action,value,place,participant,
+                                  tag.split(":")[0].split("+")[-1]=="мн"))
     return atoms,times,speakers
 
 
@@ -95,6 +97,25 @@ class CardGuard:
                     "Name" in p.tag and p.tag.case=="nomn" and p.normal_form==w.lower()
                     for p in self.morph.parse(w)) else self.form(w)[0]
                 for w in TOKEN.findall(field)]
+
+    @lru_cache(maxsize=4096)
+    def nominatives(self,word):
+        return frozenset((p.normal_form.replace("ё","е"),p.tag.number)
+                         for p in self.morph.parse(word.lower())
+                         if p.is_known and p.tag.POS=="NOUN" and "Abbr" not in p.tag
+                         and p.tag.case=="nomn")
+
+    def lost_plural(self,atom,words):
+        # Compare nominative mentions of this noun only. A singular member
+        # of a coordinated subject need not agree with the plural verb.
+        if atom.plural or not atom.subject.isalpha() or atom.kind not in ("r","p","m"):
+            return False
+        forms=self.nominatives(atom.subject)
+        if not forms or any(n=="plur" for _,n in forms):
+            return False
+        lemmas={k for k,_ in forms}
+        mentions={n for w in words for k,n in self.nominatives(w) if k in lemmas}
+        return mentions=={"plur"}
 
     def check(self, text, lines, *, edited=False, replacements=()):
         text = verify_time(text,lines,self.morph)
@@ -156,6 +177,8 @@ class CardGuard:
         for field in speakers:
             covered.update(self.keys(field))
         for a in atoms:
+            if self.lost_plural(a,original):
+                problems.append(f"У субъекта «{a.subject}» потеряно множественное число.")
             subject = self.keys(a.subject)
             value = self.keys(a.value)
             action = self.keys(a.action)

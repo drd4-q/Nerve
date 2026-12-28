@@ -109,3 +109,21 @@ for text,line in [
     ("Сад просторнее, чем двор?", "? r сад просторнее двор"),
     ("Игорь встретил Антонину.", "+ r Игорь встретил Антонина")]:
     guard.check(text,[line])
+
+# A valid lexical lemma alone cannot turn a plural actor into one person.
+for phrase,lines in [
+        ("Строители вернулись.",["+ p строитель:м вернулись"]),
+        ("Мотор гудел, а фонари мигали.",["+ p мотор:м гудел","+ p фонарь:м мигали"]),
+        ("Дети открыли дверь.",["+ r ребёнок:м открыли дверь:ж"])]:
+    try:
+        guard.check(phrase,lines)
+    except IncompleteCard as error:
+        assert "множественное число" in str(error),error
+    else:
+        raise AssertionError(phrase)
+for phrase,lines in [
+        ("Строители вернулись.",["+ p строители:мн вернулись"]),
+        ("Фонари мигали.",["+ p фонарь:м+мн мигали"]),
+        ("Строитель принёс доски.",["+ r строитель:м принёс доска:ж+мн"]),
+        ("Кот и пёс уснули.",["+ p кот уснул","+ p пёс уснул"])]:
+    guard.check(phrase,lines)
