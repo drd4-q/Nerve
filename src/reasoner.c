@@ -228,6 +228,7 @@ typedef struct { Atom goal; Path suffix; } Node;
    so a cycle cannot prove itself but independent alternatives remain usable. */
 typedef struct {
     Id order[LIMIT];
+    unsigned eligible; /* number of entries left after scope filtering */
     bool active[LIMIT+1], exhausted;
     unsigned calls;
 } Search;
@@ -336,7 +337,7 @@ static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
             finish_path(&best,path,&cur.suffix);
         }
         if(best.n && cur.suffix.n+2>=best.n) continue;
-        for(unsigned j=0;j<f->nrules && !search->exhausted;j++) {
+        for(unsigned j=0;j<search->eligible && !search->exhausted;j++) {
             Id id=search->order[j];
             const Card *rule=memory_get(m,id);
             bool scheduled=rule->source==CONDITION && timed_rule(m,rule);
@@ -382,7 +383,7 @@ Path reason(const Memory *m,const Facts *f,Card q,Profile p,bool *limited) {
         if(!same_participant(&q.participant,&rule->participant))continue;
         const Place *where=&rule->place;
         if(*where->relation && !same_place(where,&q.place))continue;
-        unsigned j=i,score=evolve_priority(p,memory_get(m,id));
+        unsigned j=search.eligible++,score=evolve_priority(p,rule);
         while(j && evolve_priority(p,memory_get(m,search.order[j-1]))>score) {
             search.order[j]=search.order[j-1]; j--;
         }

@@ -166,6 +166,29 @@ static void test_conjunction(void) {
     assert(e.mem.count==LIMIT-1 && e.mem.revision==rev);
 }
 
+static void test_filtered_rules(void) {
+    /* A skipped rule must not leave a zero ID in the traversal or sort. */
+    memory_clear(&e.mem);
+    Card fact={.time=-1,.claim={.kind=PROPERTY,.subject="стенд",.value="собран"},
+               .participant={.role="ablt",.object="ключ"}};
+    Card rule={.source=CONDITION,.time=-1,.premise=fact.claim,
+               .claim={.kind=PROPERTY,.subject="стенд",.value="готов"}};
+    Card query=fact;
+    query.claim=rule.claim;
+    assert(memory_add(&e.mem,rule)==1);
+    assert(memory_add(&e.mem,fact)==2);
+    assert(engine_ask_card(&e,query).answer==0);
+    assert(engine_ask_card(&e,fact).answer==1);
+    rule.participant=fact.participant;
+    rule.place=(Place){.relation="в",.object="ангар"};
+    assert(memory_add(&e.mem,rule)==3);
+    assert(engine_ask_card(&e,query).answer==0);
+    rule.place=(Place){0};
+    assert(memory_add(&e.mem,rule)==4);
+    Result r=engine_ask_card(&e,query);
+    assert(r.answer==1 && r.proof.n==2 && r.proof.ids[0]==2 && r.proof.ids[1]==4);
+}
+
 static void test_relations(void) {
     e.properties=(Properties){.nrelations=3,.relations={
         {"глубже",TRANSITIVE|ASYMMETRIC},
@@ -329,6 +352,7 @@ int main(void) {
     test_persistence();
     test_reasoner();
     test_conjunction();
+    test_filtered_rules();
     test_relations();
     test_numbers();
     test_cache_critic();
