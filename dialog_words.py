@@ -61,8 +61,8 @@ class Words:
             verb,_,prep = op.removeprefix("grnd/").partition("/")
             if comparative(self.morph,verb):
                 body = s+" "+no+op.replace("/"," ")+", чем "+v
-            elif prep in ("с","к"):
-                body = s+" "+no+verb+" "+prep+" "+self.noun(v,"ablt" if prep=="с" else "datv")
+            elif prep in ("с","к","из"):
+                body = s+" "+no+verb+" "+prep+" "+self.noun(v,{"с":"ablt","к":"datv","из":"gent"}[prep])
             else:
                 body = s+" "+no+op.removeprefix("grnd/").replace("/"," ")+" "+self.noun(v,"accs")
         if a.participant:

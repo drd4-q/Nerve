@@ -722,12 +722,12 @@ static bool command(Dialog *d,char **w,int n) {
         d->waiting=false;
         return true;
     }
-    if(d->wire && n==1 && !strcmp(*w,"/actors")) {
-        /* Ask the existing reference index for compatible masculine subjects.
+    if(d->wire && n==2 && !strcmp(*w,"/actors") && pronoun(w[1])) {
+        /* Ask the existing reference index for compatible subjects.
            No hypothesis is tried against the reasoner. */
         Turn saved=d->pending;
         d->pending=(Turn){.card.claim.kind=RELATION};
-        d->pending.tags[SUBJECT].gender=gender("м");
+        d->pending.tags[SUBJECT].gender=pronoun(w[1]);
         Candidates names=find(d,SUBJECT);
         d->pending=saved;
         for(unsigned i=0;i<names.n;i++) {

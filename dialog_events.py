@@ -75,13 +75,17 @@ def complements(encoder, words, question, prior=None):
                 target = obj[0]
                 if site and site[2].tag.animacy=="inan":
                     target = target.lower()
-                candidates.append((i,2,"с" if companion else w+"/acc",target))
-        elif not (i and form(encoder.morph,words[i-1],"PREP")):
+                candidates.append((i,2,"с" if companion else w+"/acc",target,False))
+        elif w!="ли" and not (i and form(encoder.morph,words[i-1],"PREP")):
             for case in ("datv","ablt"):
                 obj = encoder.noun_list([w],case)
-                if obj and not encoder.noun_list([w],"accs"):
-                    candidates.append((i,1,case,obj[0]))
-    for i,n,role,target in candidates:
+                if not obj:
+                    continue
+                ambiguous = bool(encoder.noun_list([w],"accs"))
+                if not ambiguous or (case=="datv" and form(encoder.morph,w,"NOUN","anim","datv")):
+                    candidates.append((i,1,case,obj[0],ambiguous))
+    readings = set()
+    for i,n,role,target,ambiguous in candidates:
         rest = words[:i]+words[i+n:]
         what = question and rest[:1]==["что"]
         if what:
@@ -110,9 +114,14 @@ def complements(encoder, words, question, prior=None):
         # clause parser so the same atom is available inside conditions.
         if role.endswith("/acc") and "tran" not in verb.tag:
             continue
+        # A dative homonym needs an independently parsed direct object.
+        if ambiguous and (fields[k].lstrip("!")!="r" or "tran" not in verb.tag):
+            continue
         fields.insert(k,"^"+role+":"+target)
-        return " ".join(fields)
-    return None
+        readings.add(" ".join(fields))
+    if len(readings)>1:
+        raise IncompleteCard("Уточните, кому и что передали.")
+    return next(iter(readings),None)
 
 
 def reference(encoder,words):

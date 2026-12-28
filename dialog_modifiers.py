@@ -38,7 +38,32 @@ def separate(text,morph):
              not (i and forms[i-1][0].tag.POS=="PREP") and
              any(p.is_known and p.tag.POS=="VERB" and "indc" in p.tag for p in row)]
     remove = set()
+    if len(verbs)==1 and not text.endswith("?"):
+        # Retain discourse order and relative time verbatim. They can
+        # qualify a positive assertion without yielding a calendar date.
+        if words[0] in ("затем","позже","потом"):
+            remove.add(0)
+        if len(words)>2 and words[0] in ("перед","после"):
+            case = "ablt" if words[0]=="перед" else "gent"
+            # After + genitive is temporal. Before + instrumental
+            # can also denote position, so require a time of day there.
+            if any(p.tag.POS=="NOUN" and p.tag.case==case and (words[0]=="после" or
+                   p.normal_form in {"рассвет","закат","восход","полдень","полночь",
+                                    "утро","вечер","ночь","день"}) for p in forms[1]):
+                remove.update((0,1))
     for i,w in enumerate(words):
+        # A common animate title in apposition to an explicit name.
+        # Both must be singular nominatives. Do not infer a class fact.
+        if (i+1<len(words) and len(verbs)==1 and matches[i+1][0].istitle()
+                and (not i or i-1 in verbs)
+                and any(p.is_known and p.tag.POS=="NOUN" and p.tag.animacy=="anim"
+                        and p.tag.case=="nomn" and p.tag.number=="sing"
+                        and not p.tag.grammemes.intersection({"Name","Surn","Patr"})
+                        for p in forms[i])
+                and any(p.is_known and "Name" in p.tag and p.tag.case=="nomn" for p in forms[i+1])
+                and not any("Name" in p.tag for p in forms[i])):
+            remove.add(i)
+            continue
         if w in DURATION:
             # Quantifiers in noun phrases (ещё один, немного молока) matter.
             start = i

@@ -110,15 +110,24 @@ class CardGuard:
             targets = covered | ({"кто"} if any(a.subject=="кто" for a in atoms) else set())
             if required!=targets and text:
                 raise IncompleteCard("Проверьте поле вопроса «"+"», «".join(sorted(required ^ targets))+"».")
+        argument_positions = set()
         predicates = set()
         problems = []
         if "почти" in tokens or any(x=="чуть" and y=="не" for x,y in zip(tokens,tokens[1:])):
             raise IncompleteCard("Не могу утверждать, что действие произошло или не произошло.")
+        if re.search(r"\bчтобы\b",text,re.I):
+            raise IncompleteCard("Желаемое событие нельзя записать как факт.")
+        reported = re.search(r",\s*что\s+",text,re.I) or any(
+            word=="что" and i and source[i-1] in ("сказать","говорить","сообщить","рассказать")
+            for i,word in enumerate(tokens))
+        if reported and any(not re.match(r"^[+?] (?:@\S+ )?(?:R:\S+ |!?s )",line)
+                            for line in lines):
+            raise IncompleteCard("Нельзя записать содержание сообщения как факт.")
         # An intention and its infinitive complement are not separate events.
         if ({"хотеть","обещать","пообещать"} & set(source) and
                 any(self.form(w)[1]=="INFN" for w in original)):
             for atom in atoms:
-                if atom.kind in ("p","r") and self.form(atom.action or atom.value)[0] not in (
+                if atom.kind in ("p","r") and self.form((atom.action or atom.value).split("/")[0])[0] not in (
                         "хотеть","обещать","пообещать"):
                     raise IncompleteCard("Нельзя записать намерение или обещание как выполненное действие.")
         for field in speakers:
@@ -170,6 +179,9 @@ class CardGuard:
                            and (w==other.lower() or p.normal_form.replace("ё","е")==target)
                            for p in self.morph.parse(w)):
                         matches = True
+                        # In context the case check above resolves nominal
+                        # homonyms, including a word also parsed as a verb.
+                        argument_positions.add(i)
                         break
                 if text and not matches:
                     problems.append(f"Не совпадает участник «{role} {other}».")
@@ -187,7 +199,7 @@ class CardGuard:
         for old,new in replacements:
             if self.form(new)[0] in covered:
                 covered.add(self.form(old)[0])
-        lost = self.missing_words(lines,atoms,times,original,covered,predicates,edited)
+        lost = self.missing_words(lines,atoms,times,original,covered,predicates,edited,argument_positions)
         if lost:
             problems.insert(0,"Потеряно " + ", ".join("«"+s+"»" for s in dict.fromkeys(lost))+".")
         if not edited and any(a.neg for a in atoms) and not (set(tokens) & (NEGATION | {"ни"})):
@@ -216,7 +228,7 @@ class CardGuard:
                     j += 1
         return matched
 
-    def missing_words(self, lines, atoms, times, original, covered, predicates, edited):
+    def missing_words(self, lines, atoms, times, original, covered, predicates, edited, argument_positions):
         tokens = [w.lower() for w in original]
         forms = [self.form(w) for w in original]
         negative = sum(a.neg for a in atoms)
@@ -277,6 +289,8 @@ class CardGuard:
                 continue
             # A verb accidentally copied as a class or participant is still lost.
             if pos=="NOUN" and covered.intersection(self.noun_lemmas(original[i])):
+                continue
+            if i in argument_positions:
                 continue
             if key not in covered or (pos in ("VERB","PRTS","COMP") and key not in predicates):
                 lost.append(word)

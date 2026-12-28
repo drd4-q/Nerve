@@ -34,6 +34,7 @@ test-encoder: nerve knowledge.sqlite3
 	"$(HOME)/ds/.venv/bin/python" -B tests/answers.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/readings.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/modifiers.py
+	"$(HOME)/ds/.venv/bin/python" -B tests/clauses.py
 
 .PHONY: test-knowledge
 knowledge.sqlite3: build_knowledge.py data/wikidata.jsonl

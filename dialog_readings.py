@@ -49,6 +49,11 @@ def plausible(text, first, other, words):
     left,right = fields(first)[0],fields(other)[0]
     if sorted((a.kind,a.neg) for a in left)!=sorted((a.kind,a.neg) for a in right):
         return False
+    def governed(atoms):
+        return sorted(a.action.split("/")[-1] for a in atoms if
+                      a.action.endswith(("/к","/с","/на","/из","/в")))
+    if governed(left)!=governed(right):
+        return False
     if words.signature(first)==words.signature(other):
         return False
     tokens = TOKEN.findall(text.lower())

@@ -13,10 +13,11 @@ import dialog_open
 import dialog_events
 import dialog_readings
 import dialog_modifiers
+import dialog_clauses
 from knowledge import Knowledge
 from dialog_words import Words
 from dialog_ui import HELP, UNSUPPORTED, direct_reply, plain_result
-from dialog_gap import Clarification, person_subject
+from dialog_gap import Clarification, actor_subject
 from dialog_conditions import bind_rule, compile_rule
 from morph_actions import PredicateKeys, comparative, person_name, item_noun
 from dialog_guard import CardGuard, IncompleteCard, PRONOUN
@@ -324,6 +325,11 @@ class Encoder:
     def clause(self, words, question, prior=None):
         if not words:
             return None
+        # Fronted source + inverted, explicitly named subject.
+        if (len(words)==4 and words[0] in ("из","изо") and
+                self.noun_list(words[1:2],"gent") and self.noun_list(words[3:],"nomn") and
+                dialog_events.form(self.morph,words[2],"VERB","indc")):
+            words = [words[3],words[2]]+words[:2]
         special = (dialog_events.passive(self,words,question) or
                    dialog_events.complements(self,words,question,prior))
         if special:
@@ -399,8 +405,9 @@ class Encoder:
                 elif after[0] in ("с","со","к","ко") and len(after)>1:
                     case = "ablt" if after[0] in ("с","со") else "datv"
                     objects = self.noun_list(after[1:],case)
-                elif after[0]=="в":
-                    objects = self.noun_list(after[1:],"accs")
+                elif after[0] in ("в","во","на","из","изо"):
+                    case = "gent" if after[0] in ("из","изо") else "accs"
+                    objects = self.noun_list(after[1:],case)
                 elif "tran" in verb.tag:
                     objects = self.noun_list(after,"accs",neg)
                 else:
@@ -412,6 +419,8 @@ class Encoder:
                 suffix = ""
                 if after and after[0] in ("с","со","к","ко"):
                     suffix = "/"+after[0][0]
+                elif after and after[0] in ("на","из","изо"):
+                    suffix = "/"+after[0][:2]
                 joint = []
                 if multiple and (together or (after and not direction and not each)):
                     group = "+".join(sorted(s.split(":")[0] for s in subjects)) + ":мн"
@@ -539,6 +548,28 @@ class Encoder:
         rule = self.conditional(text)
         if rule:
             return rule
+        if re.search(r"\bчтобы\b",text,re.I):
+            raise IncompleteCard("Желаемое событие нельзя записать как факт.")
+        parts = dialog_clauses.split(self,text)
+        if parts:
+            if len(parts)>MAX_CARDS:
+                raise TooManyCards(len(parts))
+            drafts = []
+            for part in parts:
+                if not part.strip() or "," in part:
+                    raise IncompleteCard("Разделите вложенные предложения.")
+                item = self.draft(part.strip()+".","")
+                if (not item.lines or item.joint or item.parts or any(not re.match(
+                        r"^\+ (?:[@%^]\S+ )*!?[prhm] ",x) for x in item.lines)):
+                    raise IncompleteCard("Уточните каждую часть предложения.")
+                drafts.append(item)
+            lines = [line for item in drafts for line in item.lines]
+            if len(lines)>MAX_CARDS:
+                raise TooManyCards(len(lines))
+            return Draft(text,previous,lines,parts=drafts)
+        modal = dialog_clauses.modal(self,text)
+        if modal:
+            return Draft(text,previous,[modal])
         core,residual = dialog_modifiers.separate(text,self.morph)
         if residual:
             draft = self.draft(core,previous)
@@ -874,6 +905,12 @@ class Draft:
     neural: bool = False
     selected: bool = False
     residual: tuple = ()
+    parts: list = field(default_factory=list)
+
+    def descriptions(self):
+        if not self.parts:
+            return [self.residual]*len(self.lines)
+        return [part.residual for part in self.parts for _ in part.lines]
 
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
@@ -901,7 +938,17 @@ class Draft:
 
     def preview(self, backend, lines, edited=False, replacements=(), *, show=True):
         bound,links = bind_rule(self.text,lines,self.guard) if self.guard else (lines,[])
-        if self.guard:
+        if self.parts:
+            backend.validate(lines)
+            if len(lines)!=sum(len(part.lines) for part in self.parts):
+                raise IncompleteCard("Проверьте число карточек в каждой части.")
+            offset = 0
+            for part in self.parts:
+                end = offset+len(part.lines)
+                part.guard = self.guard
+                part.preview(backend,lines[offset:end],edited,replacements,show=False)
+                offset = end
+        elif self.guard:
             backend.validate(bound)
             core = self.text
             if self.residual:
@@ -951,8 +998,9 @@ class Draft:
             return
         print("Карточка" if len(self.lines)==1 else "Карточки")
         print("\n".join(self.lines) or "Нет разбора.")
-        if self.residual:
-            print("Остаток · "+", ".join(self.residual))
+        for i,rest in enumerate(self.descriptions(),1):
+            if rest:
+                print("Остаток"+(f" №{i}" if self.parts else "")+" · "+", ".join(rest))
         if self.links:
             print(", ".join(self.links))
         print("Подтвердить? да / нет / исправленная карточка")
@@ -1169,22 +1217,23 @@ class Session:
         if not resolved and self.check_gap(commands):
             return
         if not resolved:
-            people = person_subject(commands,self.backend)
-            if people is not None:
+            selection = actor_subject(commands,self.backend)
+            if selection is not None:
+                pronoun,people = selection
                 if len(people)!=1 or not people[0][1]:
                     self.clarifying = Clarification(commands.copy(),people=tuple(n for n,_ in people))
                     self.clarifying.prompt(self.backend.keys.morph)
                     return
                 # Bind only the subject. C still resolves object pronouns.
-                commands = [re.sub(r"(?<=r )он(?::\S+)?(?= )",lambda _:people[0][0],line)
+                commands = [re.sub(rf"(?<=r ){pronoun}(?::\S+)?(?= )",lambda _:people[0][0],line)
                             for line in commands]
         multi = len(d.lines)>1
         if multi:
             self.backend.send("/begin")
         messages = []
         d.applied = []
-        for cmd in commands:
-            out, records = self.backend.send(cmd,d.residual)
+        for cmd,rest in zip(commands,d.descriptions(),strict=True):
+            out, records = self.backend.send(cmd,rest)
             if cmd.startswith("?") and not d.editing:
                 out = self.backend.answer_text(out,cmd)
                 if self.backend.full and d.residual and out.startswith("неизвестно\n") and not self.backend.problem:
@@ -1320,7 +1369,7 @@ class Session:
 
     def compare(self, draft):
         """Only offer plausible readings that can change a confident answer."""
-        if draft.joint or draft.residual or not self.encoder:
+        if draft.joint or draft.residual or draft.parts or not self.encoder:
             return False
         first = draft.bound or draft.lines
         words = self.backend.words
