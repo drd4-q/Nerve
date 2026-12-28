@@ -13,7 +13,7 @@ def actor_subject(commands, backend):
     for line in commands:
         words = line.split()
         i = 1
-        while i<len(words) and (words[i].startswith(("@","%","^")) or words[i] in ("когда","где")):
+        while i<len(words) and (words[i].startswith(("@","%","^")) or words[i] in ("когда","где","куда","откуда","на-ком","на-чём")):
             i += 1
         if (len(words)==i+4 and words[i].lstrip("!")=="r" and
                 words[i+1].split(":")[0].lower() in ("он","она") and words[-1]!="_" and

@@ -1,7 +1,7 @@
 #include "dialog.h"
 #include <stdlib.h>
 
-typedef enum { POLAR, WHO, WHERE, WHEN, WHAT, ROLE } Target;
+typedef enum { POLAR, WHO, WHERE, WHEN, WHAT, ROLE, TO, FROM, ON_PERSON, ON_THING } Target;
 enum { SUBJECT, VALUE, OTHER, SLOTS_PER_CARD };
 #define WORDS 64
 typedef struct { int gender; bool plural; char group[WORD]; } Tag;
@@ -113,6 +113,10 @@ static bool parse_turn(Turn *t,char **w,int n) {
     if(t->ask && i<n) {
         if(!strcmp(w[i],"где")) { t->target=WHERE; i++; }
         else if(!strcmp(w[i],"когда")) { t->target=WHEN; i++; }
+        else if(!strcmp(w[i],"куда")) { t->target=TO; i++; }
+        else if(!strcmp(w[i],"откуда")) { t->target=FROM; i++; }
+        else if(!strcmp(w[i],"на-ком")) { t->target=ON_PERSON; i++; }
+        else if(!strcmp(w[i],"на-чём")) { t->target=ON_THING; i++; }
     }
     /* Old %datv and %.../acc drafts are read as participants, never as
        locations. New drafts use separate %place and ^role tokens. */
@@ -123,7 +127,8 @@ static bool parse_turn(Turn *t,char **w,int n) {
         *object++=0;
         if(!strcmp(key,"_") || !strcmp(object,"_"))return false;
         bool direction=!strcmp(key,"на/acc") || !strcmp(key,"в/acc") ||
-                       !strcmp(key,"за/acc") || !strcmp(key,"под/acc");
+                       !strcmp(key,"за/acc") || !strcmp(key,"под/acc") ||
+                       !strcmp(key,"к/datv") || !strcmp(key,"из/gent") || !strcmp(key,"от/gent") || !strcmp(key,"с/gent");
         if(!role && !direction && strcmp(key,"datv")) {
             if(*c->place.relation || strchr(object,':') ||
                !word(c->place.relation,key) || !word(c->place.object,object))return false;
@@ -131,17 +136,18 @@ static bool parse_turn(Turn *t,char **w,int n) {
         }
         if(!direction && strcmp(key,"datv") && strcmp(key,"с") && strcmp(key,"ablt"))return false;
         if(*c->participant.role || !word(c->participant.role,key) || *object=='_')return false;
-        if(!strcmp(object,"что") || !strcmp(object,"кому") ||
+        if(!strcmp(object,"что") || !strcmp(object,"кого") || !strcmp(object,"кому") ||
            !strcmp(object,"кем") || !strcmp(object,"чем")) {
             if(!t->ask || t->target ||
-               !((!strcmp(key,"на/acc") && !strcmp(object,"что")) ||
+               !((!strcmp(key,"на/acc") && (!strcmp(object,"что") || !strcmp(object,"кого"))) ||
                  (!strcmp(key,"datv") && !strcmp(object,"кому")) ||
                  (!strcmp(key,"с") && !strcmp(object,"кем")) ||
                  (!strcmp(key,"ablt") && !strcmp(object,"чем"))))return false;
             t->target=ROLE;
+            if(!strcmp(object,"кого"))strcpy(c->participant.object,object);
         } else if(!field(t,OTHER,object))return false;
     }
-    if(t->target==WHERE && *c->place.relation)return false;
+    if((t->target==WHERE || t->target==ON_PERSON || t->target==ON_THING) && *c->place.relation)return false;
     if(!t->ask && i<n) {
         if(!strcmp(w[i],"U")) { c->source=RUMOR; i++; }
         else if(!strncmp(w[i],"R:",2)) {
@@ -179,14 +185,14 @@ static bool parse_turn(Turn *t,char **w,int n) {
     if((a->kind==EXCLUDES || a->kind==SUBSET) && (a->neg || t->ask))return false;
     if(n-i!=(a->kind==RELATION?3:2))return false;
     if(!field(t,SUBJECT,w[i++]))return false;
-    if(!strcmp(a->subject,"кто")) {
+    if(!strcmp(a->subject,"кто") || (t->ask && !strcmp(a->subject,"что"))) {
         if(!t->ask || t->target)return false;
         t->target=WHO;
     }
     if(a->kind==RELATION && (!strcmp(w[i],"_") || !word(a->action,w[i++])))return false;
     if(!field(t,VALUE,w[i]))return false;
     /* The object is asked for. Only events and possession have one. */
-    if(t->ask && !strcmp(a->value,"что")) {
+    if(t->ask && (!strcmp(a->value,"что") || !strcmp(a->value,"кого"))) {
         if(t->target || (a->kind!=RELATION && a->kind!=HAS))return false;
         t->target=WHAT;
     }
@@ -318,11 +324,50 @@ static void record(Dialog *d,Id id,const Card *c) {
 /* Project a field of a proven occurrence. Never join time and place
    across two events. Missing qualifiers in an open question are filters
    left unspecified, not changes to yes/no entailment. */
+/* A direction may qualify an event with a direct object or be the
+   governed argument of the verb. Always project from the same proof. */
+static bool direction_answer(const Card *c,const Atom *goal,Target target,char *answer) {
+    const Atom *a=&c->claim;
+    if(a->neg!=goal->neg || strcmp(a->subject,goal->subject))return false;
+    const Participant *arg=&c->participant;
+    if(target==FROM && strstr(arg->role,"/gent") && goal->kind==PROPERTY &&
+       a->kind==RELATION && strrchr(a->action,'/')) {
+        /* The destination is part of the predicate, the source is
+           the second participant. Both belong to this occurrence. */
+        const char *sep=strrchr(a->action,'/');
+        if((size_t)(sep-a->action)!=strlen(goal->value) ||
+           strncmp(a->action,goal->value,strlen(goal->value)))return false;
+        snprintf(answer,2*WORD,"%.*s:%s",(int)(strchr(arg->role,'/')-arg->role),arg->role,arg->object);
+        return true;
+    }
+    if(a->kind==RELATION && goal->kind==PROPERTY) {
+        const char *sep=strrchr(a->action,'/');
+        if(!sep || (size_t)(sep-a->action)!=strlen(goal->value) ||
+           strncmp(a->action,goal->value,strlen(goal->value)))return false;
+        const char *prep=sep+1;
+        if(target==FROM) {
+            if(strcmp(prep,"из") && strcmp(prep,"от"))return false;
+        } else if(strcmp(prep,"в") && strcmp(prep,"на") && strcmp(prep,"к") &&
+                  strcmp(prep,"под") && strcmp(prep,"за"))return false;
+        snprintf(answer,2*WORD,"%s:%s",prep,a->value);
+        return true;
+    }
+    if(a->kind!=goal->kind || strcmp(a->action,goal->action) ||
+           strcmp(a->value,goal->value))return false;
+    const char *sep=strchr(arg->role,'/');
+    if(!sep || (target==TO ? (strcmp(sep,"/acc") && strcmp(sep,"/datv")) :
+                strcmp(sep,"/gent")))return false;
+    snprintf(answer,2*WORD,"%.*s:%s",(int)(sep-arg->role),arg->role,arg->object);
+    return true;
+}
+
 static void open_answer(Dialog *d,const Turn *t) {
     const Memory *m=&d->e->mem;
     const Card *q=&t->card;
     const Atom *goal=&q->claim;
     Moment want=goal->when;
+    bool route=t->target==TO || t->target==FROM;
+    bool on=t->target==ON_PERSON || t->target==ON_THING;
     bool linked=t->target==WHEN && goal->kind==RELATION && !goal->neg &&
                 !strncmp(goal->action,"event/",6) && !strcmp(goal->value,"это");
     long focus=0;
@@ -338,7 +383,10 @@ static void open_answer(Dialog *d,const Turn *t) {
         if(*q->residual && strcmp(c->residual,q->residual))continue;
         bool passive=(t->target==WHEN || t->target==WHERE) && c->source==FACT &&
                      passive_match(goal,a);
-        if(linked) {
+        char *answer=values[count];
+        if(route) {
+            if(!direction_answer(c,goal,t->target,answer))continue;
+        } else if(linked) {
             if(id!=focus || c->source!=FACT || a->neg || strcmp(a->subject,goal->subject) ||
                (a->kind!=PROPERTY && a->kind!=RELATION))continue;
         } else if(!passive && (a->kind!=goal->kind || a->neg!=goal->neg ||
@@ -355,8 +403,9 @@ static void open_answer(Dialog *d,const Turn *t) {
         if((want.date && want.date!=at.date) || (want.part && want.part!=at.part) ||
            (want.minute && want.minute!=at.minute) ||
            (*q->place.relation && !same_place(&q->place,&c->place)))continue;
-        char *answer=values[count];
-        if(t->target==ROLE) {
+        if(route) {
+            /* The projected endpoint was filled during matching. */
+        } else if(t->target==ROLE) {
             strcpy(answer,c->participant.object);
         } else if(t->target==WHO) {
             if(!*a->subject || !strcmp(a->subject,"~"))continue;
@@ -364,7 +413,8 @@ static void open_answer(Dialog *d,const Turn *t) {
         } else if(t->target==WHAT) {
             if(!*a->value || !strcmp(a->value,"~"))continue;
             strcpy(answer,a->value);
-        } else if(t->target==WHERE) {
+        } else if(t->target==WHERE || on) {
+            if(on && strcmp(c->place.relation,"на"))continue;
             if(!*c->place.relation || !*c->place.object)continue;
             snprintf(answer,2*WORD,"%s:%s",c->place.relation,c->place.object);
         } else {
@@ -395,15 +445,19 @@ static void open_answer(Dialog *d,const Turn *t) {
     }
     if(!count) { fputs("неизвестно\n",d->out);return; }
     if(d->wire) {
-        static const char *keys[]={[WHO]="кто",[WHAT]="что",[WHERE]="где",[WHEN]="когда"};
-        const char *key=t->target==ROLE?q->participant.role:keys[t->target];
-        if(t->target==WHAT && goal->kind==RELATION)key="что/acc";
+        static const char *keys[]={[WHERE]="где",[WHEN]="когда",[TO]="куда",
+            [FROM]="откуда",[ON_PERSON]="на-ком",[ON_THING]="на-чём"};
+        const char *key=keys[t->target];
+        if(t->target==ROLE)key=!strcmp(q->participant.object,"кого")?"на/anim":q->participant.role;
+        if(t->target==WHO)key=!strcmp(goal->subject,"что")?"что/nom":"кто";
+        if(t->target==WHAT)key=goal->kind==HAS?"что":
+            !strcmp(goal->value,"кого")?"кого":"что/acc";
         fprintf(d->out,"\037answers\t%s\t",key);
     }
     for(unsigned i=0;i<count;i++) {
         if(d->wire) {
-            const Tag *tag=&d->tags[ids[i]-1][VALUE];
-            bool plural=t->target==WHAT && (tag->plural || tag->gender==gender("мн"));
+            const Tag *tag=&d->tags[ids[i]-1][t->target==WHO?SUBJECT:VALUE];
+            bool plural=(t->target==WHAT || (t->target==WHO && !strcmp(goal->subject,"что"))) && (tag->plural || tag->gender==gender("мн"));
             fprintf(d->out,"%u\t%s%s%s",ids[i],values[i],plural?":мн":"",i+1<count?"\t":"");
         }
         else fprintf(d->out,"%s%s",i?", ":"",values[i]);

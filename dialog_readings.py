@@ -43,7 +43,7 @@ def plausible(text, first, other, words):
         return False
     def frame(lines):
         return sorted(tuple(t for t in line.split() if t.startswith(("@","%","^","R:"))
-                            or t in ("U","if","&",">","где","когда")) for line in lines)
+                            or t in ("U","if","&",">","где","когда","куда","откуда","на-ком","на-чём")) for line in lines)
     if frame(first)!=frame(other) or not words.agreement(other):
         return False
     left,right = fields(first)[0],fields(other)[0]

@@ -1,0 +1,8 @@
+train_mimo 3600 2099667 da69b1871c9105ca18a78333b21579e7186dfe54e02a5d673fabd10e3444cad0
+Counter({'recipient': 450, 'objects': 450, 'tool': 450, 'meeting': 450, 'source': 450, 'motion': 450, 'place': 450, 'carry': 450}) Counter({'statement': 2089, 'question': 1511})
+Counter({'residual': 1686, 'participant': 1584, 'relative': 1112, 'clock': 794, 'place': 380, 'governed': 374, 'query': 362})
+neg 613 pron 908
+reserve 400 233328 ae161635bde49518176670d0c037d00c2941038bd1c0c10fe0ed41841d2bf494
+Counter({'objects': 50, 'source': 50, 'place': 50, 'carry': 50, 'meeting': 50, 'recipient': 50, 'motion': 50, 'tool': 50}) Counter({'statement': 227, 'question': 173})
+Counter({'residual': 178, 'participant': 171, 'relative': 131, 'clock': 83, 'query': 46, 'place': 43, 'governed': 40})
+neg 68 pron 113

@@ -5,8 +5,9 @@ import dialog_time as timing
 import dialog_events
 from dialog_time import IncompleteCard
 
-ROLES = {"на что":"на/acc", "кому":"datv", "с кем":"с", "чем":"ablt"}
-TARGETS = {"кто", "где", "когда", "что"} | {"^"+role+":"+q.split()[-1] for q,role in ROLES.items()}
+PREFIX = {"где","когда","куда","откуда","на-ком","на-чём"}
+ROLES = {"на кого":"на/acc", "на что":"на/acc", "кому":"datv", "с кем":"с", "чем":"ablt"}
+TARGETS = PREFIX | {"кто","что","кого"} | {"^"+role+":"+q.split()[-1] for q,role in ROLES.items()}
 # The user's "я" is "ты" when nerve answers, and the other way round.
 SPEAKER = {"я":"ты","ты":"я","мы":"вы","вы":"мы","меня":"тебя","тебя":"меня"}
 CASES = {"у":"gent","в":"loct","на":"loct","за":"ablt","под":"ablt","перед":"ablt",
@@ -47,6 +48,9 @@ def parse_object(encoder, body):
 def parse(encoder, text):
     body = text.rstrip("?!, ").lower().strip()
     asked = re.sub(r"^а\s+","",body)
+    # Resolve prepositional questions before matching a bare instrument.
+    asked = re.sub(r"\bна\s+ч[её]м\b","на-чём",asked)
+    asked = re.sub(r"\bна\s+ком\b","на-ком",asked)
     # A phrase like "выше, чем ..." is a comparison, not a request
     # for an instrument. Keep the entire interrogative phrase together.
     for marker,role in ROLES.items():
@@ -59,7 +63,15 @@ def parse(encoder, text):
         body_without_role = (asked[:match.start()]+" "+asked[match.end():]).strip()
         if not re.fullmatch(r"[а-яёa-z0-9\s]+",body_without_role):
             raise IncompleteCard("Спросите об одном участнике события.")
-        reading = encoder.clause(body_without_role.split(),True)
+        words = body_without_role.split()
+        # In a verb-initial question the actor may follow the object.
+        # Use nominative vs accusative and name morphology to choose order.
+        if (len(words)==3 and dialog_events.form(encoder.morph,words[0],"VERB","tran") and
+                encoder.noun_list(words[1:2],"accs") and encoder.noun_list(words[2:],"nomn") and
+                (not encoder.noun_list(words[1:2],"nomn") or
+                 dialog_events.form(encoder.morph,words[2],"NOUN","Name","nomn"))):
+            words = [words[2],words[0],words[1]]
+        reading = encoder.clause(words,True)
         if not reading or reading.joint or len(reading.lines)!=1:
             raise IncompleteCard("Уточните действие и участников.")
         fields = reading.lines[0].split()
@@ -69,17 +81,38 @@ def parse(encoder, text):
             raise IncompleteCard("Уточните, об участнике какого действия идёт речь.")
         fields.insert(k,"^"+role+":"+marker.split()[-1])
         return [" ".join(fields)]
-    if asked.split()[:1]==["что"] and not text.endswith("."):
-        return parse_object(encoder,asked)
-    markers = re.findall(r"\b(?:кто|где|когда)\b(?!-то)", body)
-    if not markers or not (text.endswith("?") or body.split()[:1]==markers[:1] and not text.endswith(".")):
+    if not text.endswith(".") and (text.endswith("?") or
+            asked.split()[:1] in (["что"],["кого"])):
+        words = asked.split()
+        holes = [x for x in words if x in ("что","кого")]
+        if len(holes)==1:
+            hole = holes[0]
+            words.remove(hole)
+            site = encoder.place_phrase(words)
+            core = site[0] if site else words
+            # A finite predicate with no overt nominative has a subject
+            # gap. The interrogative may precede or follow the predicate.
+            if hole=="что" and not any(encoder.noun_list([w],"nomn")
+                    for w in core if w!="не" and not dialog_events.form(encoder.morph,w,"VERB","indc")):
+                reading = encoder.clause(["что"]+words,True)
+                if reading and len(reading.lines)==1 and not reading.joint:
+                    return reading.lines
+            result = parse_object(encoder,"что "+" ".join(words))
+            if hole=="кого":
+                if not re.search(r" !?r .* что$",result[0]):
+                    raise IncompleteCard("Уточните действие с участником.")
+                result = [result[0][:-3]+"кого"]
+            return result
+    markers = re.findall(r"\b(?:кто|где|когда|куда|откуда|на-ком|на-чём)\b(?!-то)",asked)
+    if not markers or not (text.endswith("?") or asked.split()[:1]==markers[:1] and not text.endswith(".")):
         return None
-    if len(markers)!=1 or not re.fullmatch(r"(?:(?:что|кто)-то|[а-яёa-z0-9\s])+",body):
+    if len(markers)!=1 or not re.fullmatch(r"(?:(?:что|кто)-то|на-ком|на-чём|[а-яёa-z0-9\s])+",asked):
         raise IncompleteCard("Спросите об одном поле одного события.")
     target = markers[0]
     words = asked.split()
-    if target!="кто":
-        words.remove(target)
+    words.remove(target)
+    if target=="кто":
+        words.insert(0,target)
     if target=="когда" and (event:=dialog_events.reference(encoder,words)):
         return [event]
     reading = encoder.clause(words,True)
@@ -97,7 +130,7 @@ def parse(encoder, text):
         if not re.search(r" !?[phmr] кто ",line):
             raise IncompleteCard("Уточните, кто совершает действие.")
         return [line]
-    if target=="где" and line.startswith("? %"):
+    if target in ("где","на-ком","на-чём") and line.startswith("? %"):
         raise IncompleteCard("Место одновременно задано и запрашивается.")
     return ["? "+target+" "+line[2:]]
 
@@ -105,7 +138,7 @@ def parse(encoder, text):
 def place(raw, morph, source=""):
     prep, noun = raw.split(":",1)
     prep,_,role = prep.partition("/")
-    case = "accs" if role=="acc" else CASES.get(prep)
+    case = {"acc":"accs","gent":"gent","datv":"datv"}.get(role,CASES.get(prep))
     if case and source:
         # Reuse the attested case and number. Both "столу" and "столе"
         # have locative readings, but they are not interchangeable.
@@ -131,13 +164,13 @@ def place(raw, morph, source=""):
 
 
 def participant(role,noun,morph):
-    prep,case = {"на/acc":("на ","accs"),"с":("с ","ablt"),
+    prep,case = {"на/acc":("на ","accs"),"на/anim":("на ","accs"),"с":("с ","ablt"),
                  "datv":("","datv"),"ablt":("","ablt")}[role]
     # Personal pronouns change perspective in the answer.
     personal = {"мне":"тебе","тебе":"мне","нам":"вам","вам":"нам",
                 "мной":"тобой","мною":"тобой","тобой":"мной","тобою":"мной",
                 "нами":"вами","вами":"нами", "меня":"тебя","тебя":"меня"}
-    people = role in ("datv","с")
+    people = role in ("datv","с","на/anim")
     if noun in personal:
         if not people:
             return None
@@ -185,19 +218,40 @@ def render(line,morph,calendar,utterances=None):
     _,target,*items = line.rstrip("\n").split("\t")
     answers = []
     for idx,value in zip(items[::2],items[1::2],strict=True):
-        if target in ROLES.values():
+        if target in ROLES.values() or target=="на/anim":
             answer = participant(target,value,morph)
             if answer:
                 answers.append(answer)
-        elif target in ("что","что/acc"):
+        elif target in ("куда","откуда","на-ком","на-чём"):
+            prep,noun = value.split(":",1)
+            if target.startswith("на-"):
+                animacy = "anim" if target=="на-ком" else "inan"
+                if not any(p.tag.animacy==animacy and p.normal_form==noun.lower()
+                           for p in morph.parse(noun) if p.tag.POS=="NOUN"):
+                    continue
+                answers.append(place(value,morph,(utterances or {}).get(int(idx),"")))
+                continue
+            case = "gent" if target=="откуда" else "datv" if prep=="к" else "accs"
+            forms = [p for p in morph.parse(noun) if p.tag.POS=="NOUN" and
+                     p.normal_form==noun.lower() and p.is_known and "Abbr" not in p.tag]
+            if forms and (changed:=forms[0].inflect({case})):
+                word = changed.word
+                answers.append(prep+" "+(word.capitalize() if noun.istitle() or "Geox" in forms[0].tag else word))
+        elif target in ("что","что/acc","кого","что/nom"):
             noun,_,tag = value.partition(":")
             if noun in SPEAKER:
                 answers.append(SPEAKER[noun])
                 continue
-            case = "accs" if target=="что/acc" else "nomn"
+            case = "accs" if target in ("что/acc","кого") else "nomn"
             forms = [p for p in morph.parse(noun) if p.is_known and p.tag.POS=="NOUN"
                      and "Abbr" not in p.tag and p.normal_form==noun.lower()]
             form = max(forms,key=lambda p:(noun.istitle() and "Name" in p.tag,p.score),default=None)
+            if target=="кого" and (not form or form.tag.animacy!="anim"):
+                continue
+            if target=="что/nom" and form and form.tag.animacy=="anim":
+                form = next((p for p in forms if p.tag.animacy=="inan" and not noun.istitle()),None)
+                if not form:
+                    continue
             changed = form and form.inflect({case,"plur"} if tag=="мн" else {case})
             word = changed.word if changed else noun
             answers.append(word.capitalize() if noun.istitle() else word)

@@ -343,7 +343,7 @@ with tempfile.TemporaryDirectory() as folder:
                  "Оля сказала, что он спит и она читает.", "В шкафу лежал нож или ключ."):
         assert not encoder.relation_lists(text,split=True), text
     group = encoder.draft("Виктор и Андрей играли в шахматы.", "")
-    assert group.joint and group.lines==["+ r Виктор:м играл шахматы:мн", "+ r Андрей:м играл шахматы:мн"]
+    assert group.joint and group.lines==["+ r Виктор:м играл/в шахматы:мн", "+ r Андрей:м играл/в шахматы:мн"]
     print(f"Перечисления, союзы и местоимения — {len(samples)} фраз, группа и 4 проверки отказа.")
     print(f"RuBERT, pymorphy3, перечисления — OK. Ответы: {len(answers)+2}. "
           f"Записи JSONL и тензоры: {len(history)}. Отдельно проверена правка четырёх карточек.")

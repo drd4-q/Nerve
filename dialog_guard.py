@@ -45,7 +45,7 @@ def fields(lines):
                     place = pair
             elif item.startswith("R:"):
                 speakers.append(item[2:])
-            elif item not in ("if","U","&",">","где","когда"):
+            elif item not in ("if","U","&",">","где","когда","куда","откуда","на-ком","на-чём"):
                 kind = item.lstrip("!")
                 subject = next(words).partition(":")[0]
                 action = next(words) if kind in ("r","s") else ""
@@ -101,15 +101,22 @@ class CardGuard:
         for line in lines:
             words = line.split()
             start = 1+int(words[1].startswith("@"))
-            if words[0]=="?" and words[start] in ("где","когда"):
-                covered.add(words[start])
+            if words[0]=="?" and words[start] in ("где","когда","куда","откуда","на-ком","на-чём"):
+                covered.update(words[start].split("-"))
         if lines[0].startswith("? ") and "если" not in tokens:
-            required = set(tokens) & {"где","когда","кто"}
+            required = set(tokens) & {"где","когда","куда","откуда","кто"}
+            if "на" in tokens:
+                if any(a=="на" and b in ("ком","чем","чём") for a,b in zip(tokens,tokens[1:])):
+                    required.update(("на","ком" if "ком" in tokens else "чём"))
             if "кто-то" in text.lower() and "кто" not in text.lower().replace("кто-то",""):
                 required.discard("кто")
             targets = covered | ({"кто"} if any(a.subject=="кто" for a in atoms) else set())
             if required!=targets and text:
                 raise IncompleteCard("Проверьте поле вопроса «"+"», «".join(sorted(required ^ targets))+"».")
+        if "чём" in covered:
+            covered.update(("чем",self.form("чём")[0]))
+        if "ком" in covered:
+            covered.add(self.form("ком")[0])
         argument_positions = set()
         predicates = set()
         problems = []
@@ -165,13 +172,14 @@ class CardGuard:
                     covered.update(self.keys(part))
             if a.participant:
                 role,other = a.participant
-                prep = role.partition("/")[0] if role.endswith("/acc") or role=="с" else ""
-                case = "accs" if role.endswith("/acc") else "ablt" if role=="с" else role
+                prep = role.partition("/")[0] if role.endswith(("/acc","/gent","/datv")) or role=="с" else ""
+                case = ("accs" if role.endswith("/acc") else "gent" if role.endswith("/gent")
+                        else "datv" if role=="к/datv" else "ablt" if role=="с" else role)
                 target = self.form(other)[0]
                 matches = False
                 for i,w in enumerate(tokens):
                     before = tokens[i-1] if i else ""
-                    if prep and before!=prep and not (prep=="с" and before=="со"):
+                    if prep and before!=prep and not (prep in ("к","с") and before==prep+"о"):
                         continue
                     if not prep and before in ("с","со","к","ко","по","за","под","перед","над"):
                         continue

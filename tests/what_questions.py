@@ -46,7 +46,7 @@ with TemporaryDirectory() as tmp:
         fact("У меня есть телефон.")
         ask("Что у меня есть?","телефон")
         ask("Что мне делать?",ui.UNSUPPORTED)
-        ask("Что случилось?",ui.UNSUPPORTED)
+        ask("Что случилось?","неизвестно")
         assert not list(Path(tmp).iterdir())
     finally:
         b.close()

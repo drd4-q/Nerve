@@ -123,7 +123,7 @@ class Encoder:
 
     def noun_list(self, words, case, negative=False, *, held=False):
         """Parse a whole list. Pronouns retain the exact case used by the speaker."""
-        if len(words)==1 and words[0] in ("кто","что-то","кто-то") and case=="nomn":
+        if len(words)==1 and words[0] in ("кто","что","что-то","кто-то") and case=="nomn":
             return words.copy()
         if not words or len(words)%2==0 or any(w not in ("и",",") for w in words[1::2]):
             return []
@@ -405,8 +405,8 @@ class Encoder:
                 elif after[0] in ("с","со","к","ко") and len(after)>1:
                     case = "ablt" if after[0] in ("с","со") else "datv"
                     objects = self.noun_list(after[1:],case)
-                elif after[0] in ("в","во","на","из","изо"):
-                    case = "gent" if after[0] in ("из","изо") else "accs"
+                elif after[0] in ("в","во","на","из","изо","от","ото","за","под"):
+                    case = "gent" if after[0] in ("из","изо","от","ото") else "accs"
                     objects = self.noun_list(after[1:],case)
                 elif "tran" in verb.tag:
                     objects = self.noun_list(after,"accs",neg)
@@ -419,8 +419,8 @@ class Encoder:
                 suffix = ""
                 if after and after[0] in ("с","со","к","ко"):
                     suffix = "/"+after[0][0]
-                elif after and after[0] in ("на","из","изо"):
-                    suffix = "/"+after[0][:2]
+                elif after and after[0] in ("в","во","на","из","изо","от","ото","под","за"):
+                    suffix = "/"+{"во":"в","изо":"из","ото":"от"}.get(after[0],after[0])
                 joint = []
                 if multiple and (together or (after and not direction and not each)):
                     group = "+".join(sorted(s.split(":")[0] for s in subjects)) + ":мн"
@@ -520,7 +520,7 @@ class Encoder:
             return None
         # A question word at the start makes it a question even without "?".
         question = text.endswith("?") or bool(not text.endswith(".") and
-            re.match(r"(?:а\s+)?(?:что|кто|где|когда|на что|кому|с кем|чем)\b",parts[0][0].strip().lower()))
+            re.match(r"(?:а\s+)?(?:что|кто|где|когда|куда|откуда|кого|на (?:что|кого|ком|ч[её]м)|кому|с кем|чем)\b",parts[0][0].strip().lower()))
         lines,joint = [],[]
         main = None
         for raw,when in parts:
@@ -574,7 +574,7 @@ class Encoder:
         if residual:
             draft = self.draft(core,previous)
             if (len(draft.lines)!=1 or draft.joint or draft.residual or not re.fullmatch(
-                    r"[+?] (?:[@%^]\S+ |где |когда )*[prh] .+",draft.lines[0])):
+                    r"[+?] (?:[@%^]\S+ |где |когда |куда |откуда |на-ком |на-чём )*[prh] .+",draft.lines[0])):
                 raise IncompleteCard("Неясно, к какому факту относится описание.")
             draft.text,draft.residual = text,residual
             return draft
@@ -850,7 +850,7 @@ class Backend:
                 detail = "Не удалось определить, о ком или о чём речь."
             else:
                 goal = self.goal
-                if " где " in question or " когда " in question:
+                if dialog_open.PREFIX.intersection(question.split()):
                     goal = self.words.line(question)
                 detail = self.words.missing(out,goal)
             return answer+"\n"+detail+"\n"
@@ -954,7 +954,7 @@ class Draft:
             if self.residual:
                 core,rest = dialog_modifiers.separate(self.text,self.guard.morph)
                 if (rest!=self.residual or len(lines)!=1 or not re.fullmatch(
-                        r"[+?] (?:[@%^]\S+ |где |когда )*[prh] .+",lines[0]) or
+                        r"[+?] (?:[@%^]\S+ |где |когда |куда |откуда |на-ком |на-чём )*[prh] .+",lines[0]) or
                         len((lines[0]+",".join(rest)).encode())>2040):
                     raise IncompleteCard("Не удалось сохранить описание.")
             self.guard.check(core,lines,edited=edited,replacements=replacements)
@@ -1051,7 +1051,7 @@ class Draft:
         for cmd,card in zip(self.lines,cards):
             words = cmd.lower().split()
             i = 1
-            while i<len(words) and (words[i].startswith(("@","%","^","r:")) or words[i] in ("u","где","когда")):
+            while i<len(words) and (words[i].startswith(("@","%","^","r:")) or words[i] in ("u","где","когда","куда","откуда","на-ком","на-чём")):
                 i += 1
             if i>=len(words) or words[i].lstrip("!") not in ("p","h","m","r"):
                 return False
@@ -1123,7 +1123,7 @@ def tag_fields(line, encoder):
     """Manual edits keep explicit labels, otherwise infer noun gender."""
     words = line.split()
     i = 1
-    while i<len(words) and (words[i].startswith(("@","%","^","R:")) or words[i] in ("U","где","когда")):
+    while i<len(words) and (words[i].startswith(("@","%","^","R:")) or words[i] in ("U","где","когда","куда","откуда","на-ком","на-чём")):
         i += 1
     if i+2<len(words) and words[i].lstrip("!") in ("p","h","m","r","s"):
         words[i+1] = encoder.noun(words[i+1])

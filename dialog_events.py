@@ -64,6 +64,16 @@ def complements(encoder, words, question, prior=None):
         return None
     candidates = []
     for i,w in enumerate(words):
+        if w in ("к","ко") and i+1<len(words):
+            dest = encoder.noun_list(words[i+1:i+2],"datv")
+            if dest:
+                candidates.append((i,2,"к/datv",dest[0],False))
+                continue
+        if w in ("из","от","с","со") and i+1<len(words):
+            source = encoder.noun_list(words[i+1:i+2],"gent")
+            if source and not (w in ("с","со") and encoder.noun_list(words[i+1:i+2],"ablt")):
+                candidates.append((i,2,("с" if w=="со" else w)+"/gent",source[0],False))
+                continue
         if w in ("в","на","под","за","с","со") and i+1<len(words):
             companion = w in ("с","со")
             case = "ablt" if companion else "accs"
@@ -92,7 +102,9 @@ def complements(encoder, words, question, prior=None):
             rest = rest[1:]
         site = encoder.place_phrase(rest)
         if site and site[2].tag.case=="accs":
-            continue
+            if not role.endswith("/gent"):
+                continue
+            site = None
         reading = (encoder.at_place(question,prior,site) if site else
                    encoder.simple_clause(rest,question,prior))
         if not reading or reading.joint or len(reading.lines)!=1:
@@ -101,7 +113,7 @@ def complements(encoder, words, question, prior=None):
         k = predicate_index(fields)
         if fields[k].lstrip("!") not in ("p","r"):
             continue
-        verb = form(encoder.morph,fields[k+2],"VERB","indc")
+        verb = form(encoder.morph,fields[k+2].split("/")[0],"VERB","indc")
         if not verb:
             continue
         if what:
@@ -112,6 +124,8 @@ def complements(encoder, words, question, prior=None):
         # A transitive verb may govern a prepositional phrase without
         # an overt direct object. Keep intransitive motion in the ordinary
         # clause parser so the same atom is available inside conditions.
+        if role in ("из/gent","от/gent","к/datv") and fields[k].lstrip("!")=="p":
+            continue
         if role.endswith("/acc") and "tran" not in verb.tag:
             continue
         # A dative homonym needs an independently parsed direct object.
