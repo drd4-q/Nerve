@@ -101,12 +101,12 @@ class Knowledge:
         if m:
             return pair(m[3],CAPITAL,m[1],m[2])
         m=re.fullmatch(r"(.+?) (не )?(?:находится |расположен )?в (.+)",s)
-        if m and (self.lookup(m[1]) or (ask and "находится" in s)):
+        if m and self.lookup(m[1]):
             dest=self.lookup(m[3])
             if dest and not self.db.execute("""SELECT 1 FROM fact JOIN entity ON s=id
                     WHERE name=? AND k='m' AND o='Q6256'""",(dest,)).fetchone():
                 return None
-            if dest or "находится" in s:
+            if dest:
                 return pair(m[1],COUNTRY,m[3],m[2])
         m=re.fullmatch(r"(.+?) не (?:является |относится к )(.+)",s)
         if m:
@@ -145,7 +145,24 @@ class Knowledge:
             local.append(Query(key(a["subject"]),a["action"],key(a["value"]),a["neg"]))
         try:
             backend.send("/begin")
-            return self._resolve(q,backend,local)
+            result = self._resolve(q,backend,local)
+            if result==UNKNOWN and backend.full:
+                if q.mode=="check":
+                    if backend.problem:
+                        result += "\n"+backend.problem
+                    elif not q.relation:
+                        result += f"\nНе установлено, относится ли «{self.label(q.subject)}» к группе «{self.label(q.value)}»."
+                    else:
+                        result += "\nНет данных, верно ли «"+backend.words.line(q.command())+"»."
+                else:
+                    what = {"class":"класс","type":"тип","reverse":"страну",
+                            "open":"столицу" if q.relation==CAPITAL else "страну"}[q.mode]
+                    name = self.label(q.subject or q.value)
+                    if q.mode=="open" and q.relation==CAPITAL:
+                        result += "\nНе удалось установить столицу "+backend.words.noun(name,"gent")+"."
+                    else:
+                        result += f"\nНе удалось установить {what} для «{name}»."
+            return result
         finally:
             backend.send("/rollback")
 
@@ -210,6 +227,7 @@ class Knowledge:
                     if q.mode!="type" and not (q.mode=="class" and isclass):
                         pending.append(parent)
         replies=[]
+        reasons=[]
         used={}
         for s,o in sorted(targets):
             check=Query(s,q.relation,o,q.neg)
@@ -218,6 +236,8 @@ class Knowledge:
             if not backend.proof or answer not in ("да","нет") or (q.mode!="check" and answer!="да"):
                 continue
             replies.append(answer if q.mode=="check" else self.label(s if q.mode=="reverse" else o))
+            if q.mode=="check" and backend.full:
+                reasons = [backend.evidence[i] for i in backend.proof if i not in sources and i in backend.evidence]
             for i in backend.proof:
                 if i in sources:
                     used[i]=sources[i]
@@ -234,5 +254,10 @@ class Knowledge:
                     proof[-1]+=" → "+b
                 else:
                     proof.append(a+" → "+b)
-            result+="\nИз базы Wikidata · "+" · ".join(proof)
+            if q.mode=="check" and backend.full:
+                reasons.append("в Wikidata есть связь «"+" · ".join(proof)+"»")
+            else:
+                result+="\nИз базы Wikidata · "+" · ".join(proof)
+        if reasons:
+            result+="\n"+backend.words.reason(reasons)
         return result

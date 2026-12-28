@@ -12,6 +12,7 @@ import dialog_time as timing
 import dialog_open
 import dialog_events
 from knowledge import Knowledge
+from dialog_words import Words
 from dialog_ui import HELP, UNSUPPORTED, direct_reply, plain_result
 from dialog_gap import Clarification
 from dialog_conditions import bind_rule, compile_rule
@@ -534,6 +535,14 @@ class Encoder:
         opened = dialog_open.parse(self,text)
         if opened:
             return Draft(text,previous if PRONOUN.search(text) else "",opened)
+        relations = self.relation_lists(text, split=True)
+        if relations:
+            relations.previous = previous if PRONOUN.search(text) else ""
+            return relations
+        return self.pointer(text,previous)
+
+    def pointer(self, text, previous):
+        """Obtain an independent reading, without consulting the rule parser."""
         row = dict(text=text, previous="")
         self.tokens(row)
         pronouns = PRONOUN.findall(text.lower())
@@ -542,10 +551,6 @@ class Encoder:
             self.tokens(dict(text=text, previous=context))
         except ValueError:
             context = ""
-        relations = self.relation_lists(text, split=True)
-        if relations:
-            relations.previous = context
-            return relations
         pred = self.extract(self.pair, [row], self.literal_decode)[0][0]
         cards = pred["cards"]
         question = text.endswith("?") or pred["mode"] == "question"
@@ -567,7 +572,7 @@ class Encoder:
             if a["kind"] == "SAID":
                 tokens += [">", self.atom(c["premise"], tags=False)]
             lines.append(" ".join(tokens))
-        return Draft(text, context, lines)
+        return Draft(text, context, lines, neural=True)
 
 
 def unpack(parts):
@@ -605,6 +610,10 @@ class Backend:
         self.saved_state = None
         self.surface = {}
         self.calendar = {}
+        self.words = Words(self.keys)
+        self.evidence = {}
+        self.full = False  # Keep the low-level card API compact. The terminal opts in.
+        self.pending_forms = None
         self.records = {}
         self.proof = []
         self.knowledge = None
@@ -666,7 +675,9 @@ class Backend:
         # including for directly typed cards in the encoder interface.
         original = line
         self.proof = []
+        self.problem = self.goal = ""
         if line=="/reset":
+            self.evidence.clear()
             self.records.clear()
             self.event = 0
             self.rule_phrases.clear()
@@ -678,9 +689,9 @@ class Backend:
             line = self.correction(line)
         if line=="/begin":
             self.saved_state = (self.rule_phrases.copy(), self.claims.copy(),
-                                self.last_claim, self.surface.copy(), self.records.copy())
+                                self.last_claim, self.surface.copy(), self.records.copy(), self.evidence.copy())
         if line=="/rollback" and self.saved_state is not None:
-            self.rule_phrases, self.claims, self.last_claim, self.surface, self.records = self.saved_state
+            self.rule_phrases, self.claims, self.last_claim, self.surface, self.records, self.evidence = self.saved_state
         if line in ("/commit","/rollback","/reset"):
             self.saved_state = None
         if line.startswith(("+ ","? ")):
@@ -694,12 +705,16 @@ class Backend:
                 fields = line.split()
                 fields[-2] = "event/"+str(self.event)
                 line = " ".join(fields)
+        # A choice of antecedent is not a new assertion. Keep the original
+        # verb form for that turn even if the final input is just a name.
+        source = self.pending_forms if self.waiting else original
         self.child.stdin.write(line+"\n")
         self.child.stdin.flush()
         output, applied = [], []
         for s in self.child.stdout:
             if s.startswith("\x1fend\t"):
                 self.waiting = int(s.split("\t")[1]) != 0
+                self.pending_forms = source if self.waiting else None
                 for idx,card in applied:
                     self.last_claim = card["claim"]
                     if idx:
@@ -716,14 +731,51 @@ class Backend:
                     self.remember_rule(original)
                 return "".join(output), applied
             if s.startswith("\x1fanswers\t"):
+                if s.startswith("\x1fanswers\tasof\t"):
+                    self.proof = [int(s.split("\t")[2])]
                 output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar))
             elif s.startswith("\x1fproof"):
                 self.proof = [int(i) for i in s.split()[1:]]
+            elif s.startswith("\x1fconflict"):
+                self.problem = "Есть доказательства и за, и против."
+            elif s.startswith("\x1flimit"):
+                self.problem = "Поиск доказательства не завершён."
             elif s.startswith("\x1fcard\t"):
-                applied.append(unpack(s.rstrip("\n").split("\t")[1:]))
+                parts = s.rstrip("\n").split("\t")[1:]
+                applied.append(unpack(parts))
+                if self.full:
+                    idx = int(parts[0])
+                    wording = self.words.record(parts,source or original,self.surface.get(idx,{}))
+                    if idx:
+                        self.evidence[idx] = wording
+                    else:
+                        self.goal = wording
             else:
                 output.append(self.explain(s))
         raise RuntimeError("Процесс nerve завершился")
+
+    def answer_text(self, out, question):
+        """Format each result before a subsequent command can replace its proof."""
+        if not self.full or self.trace or not out.strip() or self.waiting:
+            return out
+        answer = out.splitlines()[0]
+        if answer=="неизвестно":
+            if self.problem:
+                detail = self.problem
+            elif not self.goal:
+                detail = "Не удалось определить, о ком или о чём речь."
+            else:
+                goal = self.goal
+                if " где " in question or " когда " in question:
+                    goal = self.words.line(question)
+                detail = self.words.missing(out,goal)
+            return answer+"\n"+detail+"\n"
+        if answer in ("да","нет") or answer.startswith("да ("):
+            if self.problem or not self.proof or any(i not in self.evidence for i in self.proof):
+                return "неизвестно\n"+(self.problem or "Нет полного доказательства.")+"\n"
+            facts = list(dict.fromkeys(self.evidence[i] for i in self.proof))
+            return answer+"\n"+self.words.reason(facts)+"\n"
+        return out
 
     def validate(self, lines):
         if not 1<=len(lines)<=MAX_CARDS or any(not x.startswith(("+ ", "? ")) for x in lines):
@@ -766,6 +818,7 @@ class Draft:
     ambiguous: timing.AmbiguousHour = None
     quiet: bool = False
     main_event: int | None = None
+    neural: bool = False
 
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
@@ -791,7 +844,7 @@ class Draft:
             print(self.example)
         print("Введите исправленную строку или «нет».")
 
-    def preview(self, backend, lines, edited=False, replacements=()):
+    def preview(self, backend, lines, edited=False, replacements=(), *, show=True):
         bound,links = bind_rule(self.text,lines,self.guard) if self.guard else (lines,[])
         if self.guard:
             backend.validate(bound)
@@ -814,7 +867,8 @@ class Draft:
         self.failure = None
         self.blocked = False
         self.edited |= edited
-        self.show()
+        if show:
+            self.show()
 
     def show(self):
         if self.quiet and not self.editing and not self.joint:
@@ -976,6 +1030,7 @@ class Session:
 
     def reset(self):
         self.draft = self.rejected = self.resolving = self.last = None
+        self.choices = None
         self.gap = False
         self.clarifying = None
         self.role_event = 0
@@ -1019,6 +1074,7 @@ class Session:
             self.mark_gap()
             current.editing = False
             self.rejected = current
+        self.choices = None
         self.clarifying = self.resolving = self.draft = None
         out,_ = self.backend.send("/cancel")
         print(out,end="")
@@ -1055,6 +1111,8 @@ class Session:
         d.applied = []
         for cmd in commands:
             out, records = self.backend.send(cmd)
+            if cmd.startswith("?") and not d.editing:
+                out = self.backend.answer_text(out,cmd)
             if self.backend.waiting and not multi:
                 self.resolving, self.draft = d, None
                 print(out, end="")
@@ -1066,7 +1124,7 @@ class Session:
                     print("Набор не принят. Уточните поля всех карточек." if d.editing else "Уточните участников каждого действия отдельно.")
                 else:
                     self.display(out,d)
-                    if out.strip()=="неизвестно":
+                    if out.startswith("неизвестно"):
                         self.rejected,self.draft=d,None
                 return
             if multi and cmd.startswith("?"):
@@ -1105,7 +1163,7 @@ class Session:
         if correction and line.startswith("! #"):
             key = line.split()[1][1:]
             target = self.history.get(int(key)) if key.isdecimal() else None
-        if correction and target and not was_waiting:
+        if correction and target and self.encoder and not was_waiting:
             m = REPLACE.fullmatch(line)
             fields = line.split()
             if m or len(fields) in (3,4):
@@ -1121,6 +1179,8 @@ class Session:
                     new = self.encoder.noun(new)
                 line = " ".join(["!"]+([] if m else fields[1:-2])+[old,new])
         out, records = self.backend.send(line)
+        if was_waiting and self.resolving and self.resolving.lines[0].startswith("?"):
+            out = self.backend.answer_text(out,self.resolving.lines[0])
         self.display(out,self.resolving if was_waiting else target if correction else None)
         if was_waiting:
             if not self.backend.waiting:
@@ -1149,6 +1209,52 @@ class Session:
             self.last = None
             self.previous = ""
 
+    def compare(self, draft, query=None):
+        """Both readings must be complete and validated before offering either."""
+        if draft.neural or not hasattr(self.encoder,"pointer"):
+            return False
+        try:
+            other = self.encoder.pointer(draft.text,self.previous)
+            other.guard = self.guard or CardGuard(self.encoder.morph)
+            other.preview(self.backend,other.lines,show=False)
+            words = self.backend.words
+            # A lost question slot is an incomplete reading, not an alternative.
+            def targets(lines):
+                return {t for line in lines for t in line.split() if t in dialog_open.TARGETS}
+            if targets(draft.lines) - targets(other.lines) or not words.agreement(other.lines):
+                return False
+            if words.signature(draft.bound or draft.lines)==words.signature(other.bound or other.lines):
+                return False
+            options = [words.description(d.bound or d.lines) for d in (draft,other)]
+        except (ValueError,IndexError,AssertionError,RuntimeError,StopIteration):
+            return False
+        if options[0]==options[1]:
+            return False
+        self.draft = draft
+        self.choices = (other,query)
+        print("Что вы имели в виду?")
+        for i,label in enumerate(options,1):
+            print(f"{i}. {label}")
+        print("Выберите 1 или 2. Для отмены ответьте «нет».")
+        return True
+
+    def choose(self, reply):
+        if reply not in ("1","2","первый","второй"):
+            print("Выберите 1 или 2. Для отмены ответьте «нет».")
+            return
+        other,query = self.choices
+        self.choices = None
+        if reply in ("2","второй"):
+            self.draft = other
+        elif query:
+            self.draft = None
+            print(self.backend.knowledge.answer(query,self.backend))
+            return
+        if self.draft.joint:
+            self.draft.show()
+        else:
+            self.confirm()
+
     def handle(self, line):
         line = line.strip()
         if line=="/quit":
@@ -1171,6 +1277,12 @@ class Session:
             else:
                 print(UNSUPPORTED)
             return
+        if self.choices:
+            if line=="/edit" or line.startswith("/edit "):
+                self.choices = None
+            else:
+                self.choose(line.casefold())
+                return
         if line=="/edit" and (self.resolving or self.clarifying):
             self.backend.send("/cancel")
             self.draft = self.resolving or self.draft
@@ -1271,16 +1383,25 @@ class Session:
             return
         if kb and (parsed:=kb.parse(line)):
             query,ask = parsed
-            if ask:
-                print(kb.answer(query,self.backend))
-            else:
-                # The structured reader consumes the entire statement.
-                # Use the regular preview, confirmation and correction path.
-                self.draft = Draft(line,"",[query.command("+")])
+            if query.mode=="check":
+                self.draft = Draft(line,"",[query.command("?" if ask else "+")])
                 try:
-                    self.draft.preview(self.backend,self.draft.lines)
+                    self.draft.preview(self.backend,self.draft.lines,show=False)
                 except ValueError as error:
                     self.reject(error)
+                    return
+                if self.encoder is None:
+                    try:
+                        self.encoder = Encoder()
+                    except (ImportError,OSError,RuntimeError):
+                        pass  # The database also works without the neural model.
+                if self.compare(self.draft,query if ask else None):
+                    return
+            if ask:
+                self.draft = None
+                print(kb.answer(query,self.backend))
+            else:
+                self.draft.show()
             return
         if line.startswith("/") or line.casefold() in ("да","нет"):
             print("Введите фразу или /help.")
@@ -1288,6 +1409,8 @@ class Session:
         role = dialog_open.ROLES.get(line.casefold().rstrip(" ?"))
         if role:
             out,_ = self.backend.send(f"/role {self.role_event} {role}")
+            if self.backend.full and out.strip()=="неизвестно":
+                out += "Нет подтверждённого события с ответом на вопрос «"+line.rstrip(" ?")+"?».\n"
             print(out,end="")
             return
         reply = direct_reply(line,self.backend.keys.morph)
@@ -1331,7 +1454,10 @@ class Session:
         self.draft.quiet = (self.auto and not self.draft.joint and
                             bool(self.draft.lines) and self.draft.lines[0].startswith("? "))
         try:
-            self.draft.preview(self.backend, self.draft.lines)
+            self.draft.preview(self.backend, self.draft.lines,show=False)
+            if self.compare(self.draft):
+                return
+            self.draft.show()
             if self.draft.quiet:
                 self.confirm()
         except IncompleteCard as error:
@@ -1348,6 +1474,7 @@ class Session:
 
 def main():
     backend = Backend(sys.argv[1], "--trace" in sys.argv[2:])
+    backend.full = True
     session = Session(backend, auto=sys.stdin.isatty())
     if sys.stdin.isatty():
         print("Введите фразу или /help. Выход /quit.")

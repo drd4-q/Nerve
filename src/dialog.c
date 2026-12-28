@@ -494,6 +494,8 @@ static void finish(Dialog *d,Turn t,Id edit) {
         Result r=engine_ask_card(d->e,t.card);
         if(!dated_result(d,&t,r)) {
             fprintf(d->out,"%s\n",label(r.answer));
+            if(d->wire && (r.counter.n || r.limited))
+                fputs(r.limited?"\037limit\n":"\037conflict\n",d->out);
             if(d->wire && r.answer && !r.limited) {
                 Path *path=&r.proof;
                 fputs("\037proof",d->out);
@@ -637,15 +639,17 @@ static bool same_conditions(const Memory *m,const Card *c,const Rule *r) {
 static void ask_rule(Dialog *d,const Rule *r) {
     const Memory *m=&d->e->mem;
     Card query={.source=CONDITION,.premise=r->atoms[0],.claim=r->atoms[r->count],.time=-1};
-    bool yes=false,no=false;
+    Id yes=0,no=0;
     for(Id id=1;id<=m->count;id++) {
         const Card *c=memory_get(m,id);
         if(c->source!=CONDITION || c->missing || c->time!=-1 || *c->place.relation || *c->participant.role ||
            !same_key(c->claim,query.claim) || !same_conditions(m,c,r))continue;
-        if(c->claim.neg==query.claim.neg)yes=true;
-        else no=true;
+        if(c->claim.neg==query.claim.neg)yes=id;
+        else no=id;
     }
-    fputs(yes==no?"неизвестно\n":yes?"да\n":"нет\n",d->out);
+    fputs((!yes)==(!no)?"неизвестно\n":yes?"да\n":"нет\n",d->out);
+    if(d->wire && yes && no)fputs("\037conflict\n",d->out);
+    else if(d->wire && (yes || no))fprintf(d->out,"\037proof\t%u\n",yes?yes:no);
     record(d,0,&query);
 }
 

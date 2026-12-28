@@ -17,7 +17,7 @@ clean:
 	$(RM) nerve tests/unit
 
 .PHONY: test-encoder
-test-encoder: nerve
+test-encoder: nerve knowledge.sqlite3
 	"$(HOME)/ds/.venv/bin/python" -B tests/encoder_dialog.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/guard.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/places.py
@@ -31,8 +31,11 @@ test-encoder: nerve
 	"$(HOME)/ds/.venv/bin/python" -B tests/what_questions.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/events.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/participants.py
+	"$(HOME)/ds/.venv/bin/python" -B tests/answers.py
 
 .PHONY: test-knowledge
-test-knowledge: nerve
+knowledge.sqlite3: build_knowledge.py data/wikidata.jsonl
 	"$(HOME)/ds/.venv/bin/python" -B build_knowledge.py
+
+test-knowledge: nerve knowledge.sqlite3
 	"$(HOME)/ds/.venv/bin/python" -B tests/knowledge.py
