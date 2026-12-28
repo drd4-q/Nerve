@@ -7,3 +7,8 @@
 /dialog-corrections.jsonl
 /backup-before-and/
 /__pycache__/
+
+# Built from data/wikidata.jsonl; raw downloads stay local
+/knowledge.sqlite3
+/entities.jsonl
+/raw/

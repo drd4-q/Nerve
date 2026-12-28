@@ -31,3 +31,8 @@ test-encoder: nerve
 	"$(HOME)/ds/.venv/bin/python" -B tests/what_questions.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/events.py
 	"$(HOME)/ds/.venv/bin/python" -B tests/participants.py
+
+.PHONY: test-knowledge
+test-knowledge: nerve
+	"$(HOME)/ds/.venv/bin/python" -B build_knowledge.py
+	"$(HOME)/ds/.venv/bin/python" -B tests/knowledge.py

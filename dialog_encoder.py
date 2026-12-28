@@ -11,6 +11,7 @@ from pathlib import Path
 import dialog_time as timing
 import dialog_open
 import dialog_events
+from knowledge import Knowledge
 from dialog_ui import HELP, UNSUPPORTED, direct_reply, plain_result
 from dialog_gap import Clarification
 from dialog_conditions import bind_rule, compile_rule
@@ -604,6 +605,12 @@ class Backend:
         self.saved_state = None
         self.surface = {}
         self.calendar = {}
+        self.records = {}
+        self.proof = []
+        self.knowledge = None
+        db = Path(os.environ.get("NERVE_KB",Path(exe).resolve().with_name("knowledge.sqlite3")))
+        if db.is_file():
+            self.knowledge = Knowledge(db)
         self.claims = {}
         self.last_claim = None
 
@@ -658,7 +665,9 @@ class Backend:
         # Preview keeps the wording. The wire carries canonical predicates,
         # including for directly typed cards in the encoder interface.
         original = line
+        self.proof = []
         if line=="/reset":
+            self.records.clear()
             self.event = 0
             self.rule_phrases.clear()
             self.surface.clear()
@@ -669,9 +678,9 @@ class Backend:
             line = self.correction(line)
         if line=="/begin":
             self.saved_state = (self.rule_phrases.copy(), self.claims.copy(),
-                                self.last_claim, self.surface.copy())
+                                self.last_claim, self.surface.copy(), self.records.copy())
         if line=="/rollback" and self.saved_state is not None:
-            self.rule_phrases, self.claims, self.last_claim, self.surface = self.saved_state
+            self.rule_phrases, self.claims, self.last_claim, self.surface, self.records = self.saved_state
         if line in ("/commit","/rollback","/reset"):
             self.saved_state = None
         if line.startswith(("+ ","? ")):
@@ -694,6 +703,7 @@ class Backend:
                 for idx,card in applied:
                     self.last_claim = card["claim"]
                     if idx:
+                        self.records[idx] = card
                         self.claims[idx] = self.last_claim
                         forms = {}
                         for key,word in zip(line.split(),original.split()):
@@ -707,6 +717,8 @@ class Backend:
                 return "".join(output), applied
             if s.startswith("\x1fanswers\t"):
                 output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar))
+            elif s.startswith("\x1fproof"):
+                self.proof = [int(i) for i in s.split()[1:]]
             elif s.startswith("\x1fcard\t"):
                 applied.append(unpack(s.rstrip("\n").split("\t")[1:]))
             else:
@@ -727,6 +739,8 @@ class Backend:
                 raise ValueError(f"Проверьте тип и поля карточки №{i}.")
 
     def close(self):
+        if self.knowledge:
+            self.knowledge.close()
         self.child.stdin.close()
         self.child.stdout.close()
         return self.child.wait()
@@ -1246,6 +1260,27 @@ class Session:
                 if self.check_gap([line],manual=True):
                     return
             self.manual(line,correction)
+            return
+        kb = self.backend.knowledge
+        if kb and line.startswith("/find "):
+            results = list(kb.search(line[6:].strip()))
+            for a,k,p,b,guid in results:
+                print(a,p or ("⊆" if k=="b" else "→"),b,"· Wikidata",guid.split("$")[0])
+            if not results:
+                print("неизвестно")
+            return
+        if kb and (parsed:=kb.parse(line)):
+            query,ask = parsed
+            if ask:
+                print(kb.answer(query,self.backend))
+            else:
+                # The structured reader consumes the entire statement.
+                # Use the regular preview, confirmation and correction path.
+                self.draft = Draft(line,"",[query.command("+")])
+                try:
+                    self.draft.preview(self.backend,self.draft.lines)
+                except ValueError as error:
+                    self.reject(error)
             return
         if line.startswith("/") or line.casefold() in ("да","нет"):
             print("Введите фразу или /help.")

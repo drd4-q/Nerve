@@ -494,6 +494,12 @@ static void finish(Dialog *d,Turn t,Id edit) {
         Result r=engine_ask_card(d->e,t.card);
         if(!dated_result(d,&t,r)) {
             fprintf(d->out,"%s\n",label(r.answer));
+            if(d->wire && r.answer && !r.limited) {
+                Path *path=&r.proof;
+                fputs("\037proof",d->out);
+                for(unsigned i=0;i<path->n;i++)fprintf(d->out,"\t%u",path->ids[i]);
+                fputc('\n',d->out);
+            }
             explain_rules(d->out,d->e,t.card,r,d->trace);
         }
     } else {
