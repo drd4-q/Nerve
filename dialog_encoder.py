@@ -611,6 +611,8 @@ class Encoder:
             context = ""
         pred = self.extract(self.pair, [row], self.literal_decode)[0][0]
         cards = pred["cards"]
+        if pred.get("invalid") or not cards:
+            raise IncompleteCard("Не удалось собрать полную карточку. Уточните фразу.")
         question = text.endswith("?") or pred["mode"] == "question"
         mention = pronouns[0] if len(pronouns)==1 and pronouns[0] in (
             "я","ты","мы","вы","он","она","оно","они") else ""
@@ -1163,6 +1165,7 @@ class Session:
     def __init__(self, backend, auto=False):
         self.backend = backend
         self.auto = auto  # answer questions without asking "Подтвердить?"
+        self.rules_first = os.environ.get("NERVE_RULES_FIRST") == "1"
         self.encoder = None
         self.guard = None
         self.reset()
@@ -1394,6 +1397,30 @@ class Session:
         except (ValueError,IndexError,AssertionError):
             return False
 
+    def preview_input(self):
+        """In rules-first mode, retry a rejected simple draft at most once."""
+        d = self.draft
+        try:
+            d.preview(self.backend,d.lines,show=False)
+        except ValueError as original:
+            # Never override a request for a choice or salvage just one
+            # clause of a compound statement. Keep the original diagnostic.
+            if (not self.rules_first or d.neural or d.joint or d.parts or
+                    len(d.lines)!=1 or " > " in d.lines[0] or
+                    not hasattr(self.encoder,"pointer")):
+                raise
+            try:
+                other = self.encoder.pointer(d.text,self.previous)
+                if (len(other.lines)!=1 or other.lines[0][:1]!=d.lines[0][:1]
+                        or " > " in other.lines[0]):
+                    raise original
+                other.guard = d.guard
+                other.preview(self.backend,other.lines,show=False)
+            except (ValueError,IndexError,AssertionError,RuntimeError):
+                raise original from None
+            other.quiet = d.quiet
+            self.draft = other
+
     def compare(self, draft):
         """Only offer plausible readings that can change a confident answer."""
         if draft.joint or any(draft.descriptions()) or draft.parts or not self.encoder:
@@ -1405,7 +1432,7 @@ class Session:
             reverse = dialog_readings.reversed_roles(draft.text,first[0],words.morph)
             if reverse:
                 candidates.append(Draft(draft.text,draft.previous,[reverse]))
-        if not draft.neural and hasattr(self.encoder,"pointer"):
+        if not self.rules_first and not draft.neural and hasattr(self.encoder,"pointer"):
             try:
                 candidates.append(self.encoder.pointer(draft.text,self.previous))
             except (ValueError,IndexError,AssertionError,RuntimeError):
@@ -1645,7 +1672,7 @@ class Session:
         self.draft.quiet = (self.auto and not self.draft.joint and
                             bool(self.draft.lines) and self.draft.lines[0].startswith("? "))
         try:
-            self.draft.preview(self.backend, self.draft.lines,show=False)
+            self.preview_input()
             if (self.draft.joint and self.draft.lines[0].startswith("? ")
                     and self.unproven_variants([self.draft,Draft(line,self.previous,self.draft.joint)])):
                 self.draft = None
