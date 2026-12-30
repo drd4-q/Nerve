@@ -88,14 +88,14 @@ def split(encoder,text):
 
 
 def modal(encoder,text):
-    """Store the intention itself, with its infinitive inside the predicate."""
+    """Store a modal predicate together with its infinitive, never as the action alone."""
     words = text.lower().strip(" .!?").split()
     neg = words[1:2]==["не"]
     i = 1+int(neg)
     if len(words) not in (i+2,i+3):
         return None
     v = form(encoder.morph,words[i],"VERB","indc")
-    if not v or v.normal_form not in ("хотеть","обещать","пообещать"):
+    if not v or v.normal_form not in ("хотеть","обещать","пообещать","уметь"):
         return None
     inf = form(encoder.morph,words[i+1],"INFN")
     actor = encoder.noun_list(words[:1],"nomn")

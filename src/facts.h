@@ -8,10 +8,10 @@ typedef struct {
     Numbers numbers;
     Compositions compositions;
     bool incomplete;
-    bool stable[LIMIT+1];
-    unsigned relation[LIMIT+1];
+    bool stable[CARD_CAPACITY+1];
+    unsigned relation[CARD_CAPACITY+1];
     int latest;
-    Id ignored[BUCKETS], head[BUCKETS], next[LIMIT+1], rules[LIMIT];
+    Id ignored[BUCKETS], head[BUCKETS], next[CARD_CAPACITY+1], rules[CARD_CAPACITY];
     unsigned nrules;
     uint64_t revision;
 } Facts;

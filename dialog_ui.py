@@ -3,7 +3,7 @@ import re
 
 UNSUPPORTED = "Этого я пока не умею."
 HELP = ("Введите фразу или вопрос. Для подтверждения ответьте «да».\n"
-        "Посмотреть и исправить разбор можно командой /edit.\n"
+        "Разбор — /edit. Прочитать текст — /load путь. Пропущенные предложения — /skipped.\n"
         "«Нет», пустая строка или /cancel отменяют текущий запрос.\n"
         "/reset очищает память разговора. /quit завершает диалог.")
 NAME = "nerve"
@@ -51,7 +51,9 @@ def plain_result(out):
     """Turn protocol acknowledgements and unproven premises into readable replies."""
     if re.fullmatch(r"(?:#\d+\s*)+",out):
         return "Запомнил.\n"
-    if out.startswith(("Ошибка:", "Память заполнена")):
+    if out.startswith("Память заполнена"):
+        return out
+    if out.startswith("Ошибка:"):
         return "Не удалось сохранить фразу.\n"
     def missing(match):
         neg,kind,subject,predicate = match.groups()

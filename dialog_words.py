@@ -16,6 +16,9 @@ class Words:
         self.morph = keys.morph
 
     def noun(self, word, case="nomn"):
+        if "/от/" in word:
+            head,tail=word.split("/от/",1)
+            return self.noun(head,case)+" от "+tail
         if "+" in word:
             return " и ".join(self.noun(x,case) for x in word.split("+"))
         if word=="~":
@@ -40,11 +43,12 @@ class Words:
         s, v, op = self.noun(a.subject), a.value, a.action
         no = "не " if a.neg else ""
         if a.kind=="h":
-            body = "у "+self.noun(a.subject,"gent")+(" нет "+self.noun(v,"gent") if a.neg else " есть "+v)
+            owner="кого" if a.subject=="кто" else self.noun(a.subject,"gent")
+            body = "у "+owner+(" нет "+self.noun(v,"gent") if a.neg else " есть "+self.noun(v))
         elif a.kind=="m":
             body = s+" — "+no+v
         elif a.kind=="b":
-            body = s+" относятся к группе «"+v+"»"
+            body = "класс «"+s+"» входит в класс «"+v+"»"
         elif a.kind=="x":
             body = "группы «"+s+"» и «"+v+"» несовместимы"
         elif a.kind=="p" and v.startswith("impers/"):

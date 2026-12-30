@@ -36,6 +36,15 @@ try:
     for prefix in ("%в:","%:гора","%на:а:б","%под","%в:_"):
         check("/check + "+prefix+" p вещь есть","INVALID")
     check("/reset","")
+    # An unqualified event cannot establish the location, even for a
+    # negative fact or a repeated query after a successful lookup.
+    for sign,answer in (("", "да"), ("!", "нет")):
+        check("+ "+sign+"r Лидия:ж собрать корзина:ж","#1")
+        check("? r Лидия:ж собрать корзина:ж",answer)
+        check("? %в:лес r Лидия:ж собрать корзина:ж","неизвестно")
+        check("? %на:берег r Лидия:ж собрать корзина:ж","неизвестно")
+        check("? r Лидия:ж собрать корзина:ж",answer)
+        check("/reset","")
     for op in ("выше","старше","раньше","после","раньше/отплыл"):
         check("+ %в:цех r А "+op+" Б","#1")
         check("+ %в:цех r Б "+op+" В","#2")

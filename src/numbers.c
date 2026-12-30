@@ -49,7 +49,7 @@ static int compare(Decimal a,Decimal b) {
 
 typedef struct { Decimal value; Id id; bool strict; } Bound;
 typedef struct {
-    Bound lower,upper,excluded[LIMIT+1];
+    Bound lower,upper,excluded[CARD_CAPACITY+1];
     unsigned count;
 } Interval;
 

@@ -1,4 +1,25 @@
 #include "engine.h"
+
+/* Fold ASCII and Russian letters without locale-dependent libc settings.
+   Other UTF-8 bytes are compared verbatim. Preserve original evidence. */
+static unsigned description_letter(const unsigned char **p) {
+    unsigned c=*(*p)++;
+    if(c>='A' && c<='Z')return c+'a'-'A';
+    if((c==0xd0 || c==0xd1) && (**p & 0xc0)==0x80) {
+        c=((c&31)<<6) | (*(*p)++ & 63);
+        if(c==0x401)return 0x451; /* Ё */
+        if(c>=0x410 && c<=0x42f)return c+32;
+    }
+    return c;
+}
+
+bool same_description(const char *a,const char *b) {
+    const unsigned char *x=(const unsigned char *)a,*y=(const unsigned char *)b;
+    while(*x && *y)
+        if(description_letter(&x)!=description_letter(&y))return false;
+    return *x==*y;
+}
+
 Result engine_ask(Engine *e,const char *question) {
     Card q;
     if(!encode_question_with_properties(question,&q,&e->properties)) return (Result){.limited=true};
@@ -16,7 +37,7 @@ Result engine_ask_card(Engine *e,Card q) {
             const Card *c=memory_get(&e->mem,i);
             if(c->source!=FACT || c->missing || c->time!=q.time ||
                !same_key(c->claim,q.claim) || !same_context(c,&q) ||
-               strcmp(q.residual,c->residual))continue;
+               !same_description(q.residual,c->residual))continue;
             if(c->claim.neg)no=i;
             else yes=i;
         }
@@ -139,7 +160,7 @@ static void condition(FILE *out,Atom a) {
 typedef struct {
     FILE *out;
     Engine *e;
-    bool verbose,active[LIMIT+1],seen[LIMIT+1];
+    bool verbose,active[CARD_CAPACITY+1],seen[CARD_CAPACITY+1];
 } Diagnosis;
 
 /* Trace unproven rules separately. Never add diagnostic goals to memory. */

@@ -20,10 +20,10 @@ typedef struct {
     unsigned slot;
     Id last_id;
     Turn pending, last;
-    Tag tags[LIMIT][SLOTS_PER_CARD];
+    Tag tags[CARD_CAPACITY][SLOTS_PER_CARD];
 } Dialog;
 typedef struct {
-    const char *names[SLOTS_PER_CARD*LIMIT];
+    const char *names[SLOTS_PER_CARD*CARD_CAPACITY];
     unsigned n;
     bool confirm;
 } Candidates;
@@ -371,16 +371,16 @@ static void open_answer(Dialog *d,const Turn *t) {
     bool linked=t->target==WHEN && goal->kind==RELATION && !goal->neg &&
                 !strncmp(goal->action,"event/",6) && !strcmp(goal->value,"это");
     long focus=0;
-    if(linked && !number(goal->action+6,1,LIMIT,&focus))focus=0;
-    char values[LIMIT][2*WORD];
-    Id ids[LIMIT];
+    if(linked && !number(goal->action+6,1,CARD_CAPACITY,&focus))focus=0;
+    char values[CARD_CAPACITY][2*WORD];
+    Id ids[CARD_CAPACITY];
     unsigned count=0;
     for(Id id=1;id<=m->count;id++) {
         if(t->occurrence && id!=t->occurrence)continue;
         const Card *c=memory_get(m,id);
         const Atom *a=&c->claim;
         if((c->source!=FACT && c->source!=CONDITION) || c->missing)continue;
-        if((*q->residual || a->neg) && strcmp(c->residual,q->residual))continue;
+        if((*q->residual || a->neg) && !same_description(c->residual,q->residual))continue;
         bool passive=(t->target==WHEN || t->target==WHERE) && c->source==FACT &&
                      passive_match(goal,a);
         char *answer=values[count];
@@ -442,6 +442,13 @@ static void open_answer(Dialog *d,const Turn *t) {
             r=engine_ask_card(d->e,bound);
             if(r.answer!=1 || r.limited)continue;
         }
+        /* A projected value may come from a rule. Preserve the actual
+           witnesses, including premises, for each value separately. */
+        if(d->wire && m->document) {
+            fprintf(d->out,"\037support\t%u",id);
+            for(unsigned j=0;j<r.proof.n;j++)fprintf(d->out,"\t%u",r.proof.ids[j]);
+            fputc('\n',d->out);
+        }
         ids[count++]=id;
     }
     if(!count) { fputs("неизвестно\n",d->out);return; }
@@ -450,7 +457,8 @@ static void open_answer(Dialog *d,const Turn *t) {
             [FROM]="откуда",[ON_PERSON]="на-ком",[ON_THING]="на-чём"};
         const char *key=keys[t->target];
         if(t->target==ROLE)key=!strcmp(q->participant.object,"кого")?"на/anim":q->participant.role;
-        if(t->target==WHO)key=!strcmp(goal->subject,"что")?"что/nom":"кто";
+        if(t->target==WHO)key=!strcmp(goal->subject,"что")?"что/nom":
+            goal->kind==HAS?"у-кого":"кто";
         if(t->target==WHAT)key=goal->kind==HAS?"что":
             !strcmp(goal->value,"кого")?"кого":"что/acc";
         fprintf(d->out,"\037answers\t%s\t",key);
@@ -768,6 +776,11 @@ static bool no_evidence(Dialog *d) {
     return true;
 }
 static bool command(Dialog *d,char **w,int n) {
+    if(d->wire && !d->waiting && n==1 && !strcmp(*w,"/document")) {
+        d->e->mem.document=true;
+        fprintf(d->out,"%u %u\n",d->e->mem.count,CARD_CAPACITY);
+        return true;
+    }
     if(n==1 && !strcmp(*w,"/reset")) {
         memory_clear(&d->e->mem);
         d->has_last=d->waiting=false;
@@ -805,7 +818,7 @@ static bool command(Dialog *d,char **w,int n) {
         trim_end(name,'.');
     } else if(!strcmp(*w,"!")) {
         if(n==4 && w[1][0]=='#') {
-            if(!number(w[1]+1,1,LIMIT,&id) || d->waiting)return false;
+            if(!number(w[1]+1,1,CARD_CAPACITY,&id) || d->waiting)return false;
         } else if(n!=3)return false;
         old=w[n-2];
         name=w[n-1];
@@ -818,7 +831,7 @@ static bool command(Dialog *d,char **w,int n) {
         return true;
     }
     if(d->wire && n==3 && !strcmp(*w,"/role")) {
-        if(!number(w[1],0,LIMIT,&id))return false;
+        if(!number(w[1],0,CARD_CAPACITY,&id))return false;
         const Card *c=memory_get(&d->e->mem,(Id)id);
         if(!c || c->source!=FACT || c->claim.neg || strcmp(c->participant.role,w[2])) {
             fputs("неизвестно\n",d->out);

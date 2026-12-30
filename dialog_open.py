@@ -214,11 +214,15 @@ def date_words(text,morph):
     return result
 
 
-def render(line,morph,calendar,utterances=None):
+def render(line,morph,calendar,utterances=None,used=None):
     _,target,*items = line.rstrip("\n").split("\t")
     answers = []
     for idx,value in zip(items[::2],items[1::2],strict=True):
-        if target in ROLES.values() or target=="на/anim":
+        before=len(answers)
+        if target=="у-кого":
+            pronoun={"я":"тебя","ты":"меня","мы":"вас","вы":"нас"}.get(value)
+            answers.append("у "+pronoun if pronoun else place("у:"+value,morph,(utterances or {}).get(int(idx),"")))
+        elif target in ROLES.values() or target=="на/anim":
             answer = participant(target,value,morph)
             if answer:
                 answers.append(answer)
@@ -230,6 +234,7 @@ def render(line,morph,calendar,utterances=None):
                            for p in morph.parse(noun) if p.tag.POS=="NOUN"):
                     continue
                 answers.append(place(value,morph,(utterances or {}).get(int(idx),"")))
+                if used is not None:used.append(int(idx))
                 continue
             case = "gent" if target=="откуда" else "datv" if prep=="к" else "accs"
             forms = [p for p in morph.parse(noun) if p.tag.POS=="NOUN" and
@@ -239,8 +244,10 @@ def render(line,morph,calendar,utterances=None):
                 answers.append(prep+" "+(word.capitalize() if noun.istitle() or "Geox" in forms[0].tag else word))
         elif target in ("что","что/acc","кого","что/nom"):
             noun,_,tag = value.partition(":")
+            noun,link,dependent = noun.partition("/от/")
             if noun in SPEAKER:
                 answers.append(SPEAKER[noun])
+                if used is not None:used.append(int(idx))
                 continue
             case = "accs" if target in ("что/acc","кого") else "nomn"
             forms = [p for p in morph.parse(noun) if p.is_known and p.tag.POS=="NOUN"
@@ -254,7 +261,7 @@ def render(line,morph,calendar,utterances=None):
                     continue
             changed = form and form.inflect({case,"plur"} if tag=="мн" else {case})
             word = changed.word if changed else noun
-            answers.append(word.capitalize() if noun.istitle() else word)
+            answers.append((word.capitalize() if noun.istitle() else word)+(" от "+dependent if link else ""))
         elif target=="asof":
             day = timing.from_token("@"+value).day
             delta = (timing.date.fromisoformat(day)-timing.TODAY).days
@@ -266,4 +273,6 @@ def render(line,morph,calendar,utterances=None):
             answers.append(moment(value,calendar.get(int(idx),{})))
         else:
             answers.append(" и ".join(SPEAKER.get(v,v) for v in value.split("+")))
+        if used is not None and len(answers)>before:
+            used.append(int(idx))
     return (", ".join(dict.fromkeys(answers)) or "неизвестно")+"\n"

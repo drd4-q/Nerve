@@ -10,6 +10,8 @@ from pathlib import Path
 
 import dialog_time as timing
 import dialog_open
+import dialog_nominals
+import dialog_document
 import dialog_events
 import dialog_fields
 import dialog_readings
@@ -687,6 +689,8 @@ class Backend:
         self.full = False  # Keep the low-level card API compact. The terminal opts in.
         self.pending_forms = None
         self.records = {}
+        self.sources = {}
+        self.document = False
         self.proof = []
         self.knowledge = None
         db = Path(os.environ.get("NERVE_KB",Path(exe).resolve().with_name("knowledge.sqlite3")))
@@ -753,6 +757,8 @@ class Backend:
             self.evidence.clear()
             self.utterances.clear()
             self.records.clear()
+            self.sources.clear()
+            self.document = False
             self.event = 0
             self.rule_phrases.clear()
             self.surface.clear()
@@ -764,10 +770,10 @@ class Backend:
         if line=="/begin":
             self.saved_state = (self.rule_phrases.copy(), self.claims.copy(),
                                 self.last_claim, self.surface.copy(), self.records.copy(),
-                                self.evidence.copy(),self.utterances.copy())
+                                self.evidence.copy(),self.utterances.copy(),self.sources.copy())
         if line=="/rollback" and self.saved_state is not None:
             (self.rule_phrases,self.claims,self.last_claim,self.surface,self.records,
-             self.evidence,self.utterances) = self.saved_state
+             self.evidence,self.utterances,self.sources) = self.saved_state
         if line in ("/commit","/rollback","/reset"):
             self.saved_state = None
         if line.startswith(("+ ","? ")):
@@ -792,6 +798,7 @@ class Backend:
         self.child.stdin.write(wire+"\n")
         self.child.stdin.flush()
         output, applied = [], []
+        support = {}
         for s in self.child.stdout:
             if s.startswith("\x1fend\t"):
                 self.waiting = int(s.split("\t")[1]) != 0
@@ -800,6 +807,7 @@ class Backend:
                     self.last_claim = card["claim"]
                     if idx:
                         self.utterances.pop(idx,None)
+                        self.sources.pop(idx,None)
                         self.records[idx] = card
                         self.claims[idx] = self.last_claim
                         forms = {}
@@ -812,10 +820,13 @@ class Backend:
                 if applied and original.startswith("+ if "):
                     self.remember_rule(original)
                 return "".join(output), applied
-            if s.startswith("\x1fanswers\t"):
-                if s.startswith("\x1fanswers\tasof\t"):
-                    self.proof = [int(s.split("\t")[2])]
-                output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar,self.utterances))
+            if s.startswith("\x1fsupport\t"):
+                idx,*path = map(int,s.split()[1:])
+                support[idx] = path
+            elif s.startswith("\x1fanswers\t"):
+                used = []
+                output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar,self.utterances,used))
+                self.proof = [i for idx in used for i in support.get(idx,[idx])]
             elif s.startswith("\x1fproof"):
                 self.proof = [int(i) for i in s.split()[1:]]
             elif s.startswith("\x1fconflict"):
@@ -844,7 +855,7 @@ class Backend:
             return None
         idx = self.proof[0]
         fact = self.records.get(idx)
-        if not fact or fact["source"]!="FACT" or idx not in self.evidence:
+        if idx in self.sources or not fact or fact["source"]!="FACT" or idx not in self.evidence:
             return None
         def key(card):
             return {**{k:v for k,v in card.items() if k!="residual"},"claim":{**card["claim"],"neg":False}}
@@ -855,7 +866,17 @@ class Backend:
             return "Ты это говорил: «"+original.rstrip(".")+"»."
         return "Ты это говорил: "+self.evidence[idx]+"."
 
+    def citations(self, ids):
+        refs = dict.fromkeys(self.sources[i] for i in ids if i in self.sources)
+        return "".join("Источник — "+src.cite()+"\n" for src in refs)
+
     def answer_text(self, out, question):
+        answer = self.explanation(out,question)
+        if self.waiting or not answer.strip() or answer.startswith("неизвестно"):
+            return answer
+        return answer+self.citations(self.proof)
+
+    def explanation(self, out, question):
         """Format each result before a subsequent command can replace its proof."""
         if not self.full or self.trace or not out.strip() or self.waiting:
             return out
@@ -1177,6 +1198,7 @@ class Session:
         self.clarifying = None
         self.role_event = 0
         self.history = {}
+        self.report = None
         self.previous = ""
 
     def mark_gap(self, text=""):
@@ -1282,8 +1304,13 @@ class Session:
                 return
             if len(records)!=1:
                 self.mark_gap()
+                if "Память заполнена" in out:
+                    self.draft = None
                 if multi:
                     self.backend.send("/rollback")
+                    if "Память заполнена" in out:
+                        print("Память заполнена. Всё предложение отклонено.")
+                        return
                     print("Набор не принят. Уточните поля всех карточек." if d.editing else "Уточните участников каждого действия отдельно.")
                 else:
                     self.display(out,d)
@@ -1350,6 +1377,8 @@ class Session:
         out, records = self.backend.send(line)
         if was_waiting and self.resolving and self.resolving.lines[0].startswith("?"):
             out = self.backend.answer_text(out,self.resolving.lines[0])
+        elif records and not records[0][0] and not out.startswith("неизвестно"):
+            out += self.backend.citations(self.backend.proof)
         self.display(out,self.resolving if was_waiting else target if correction else None)
         if was_waiting:
             if not self.backend.waiting:
@@ -1486,6 +1515,22 @@ class Session:
             print(HELP)
             return
         pending = self.draft or self.clarifying or self.resolving or self.backend.waiting
+        if line=="/load" or line.startswith("/load "):
+            if pending or self.choices:
+                print("Сначала завершите текущую реплику или введите /cancel.")
+                return
+            name=line[5:].strip()
+            if len(name)>=2 and name[0] in ("'",'"') and name[-1]==name[0]:
+                name=name[1:-1]
+            dialog_document.load(self,name)
+            return
+        if line=="/skipped":
+            if not self.report or not self.report.skipped:
+                print("Нет пропущенных предложений.")
+            else:
+                for src,reason,detail in self.report.skipped:
+                    print(src.cite(), "·", reason,detail)
+            return
         if line=="/cancel" or not line or (pending and line.casefold().rstrip(".!") in ("нет","н","no","n")):
             self.cancel()
             return
@@ -1599,8 +1644,14 @@ class Session:
             if not results:
                 print("неизвестно")
             return
+        self.phrase(line)
+
+    def phrase(self, line, *, importing=False):
+        kb = self.backend.knowledge
         if kb and (parsed:=kb.parse(line)):
             query,ask = parsed
+            if importing and ask:
+                return
             if query.mode=="check":
                 self.draft = Draft(line,"",[query.command("?" if ask else "+")])
                 try:
@@ -1621,10 +1672,12 @@ class Session:
             return
         role = dialog_open.ROLES.get(line.casefold().rstrip(" ?"))
         if role:
+            if importing:
+                return
             out,_ = self.backend.send(f"/role {self.role_event} {role}")
             if self.backend.full and out.strip()=="неизвестно":
                 out += "Нет подтверждённого события с ответом на вопрос «"+line.rstrip(" ?")+"?».\n"
-            print(out,end="")
+            print(out+self.backend.citations(self.backend.proof),end="")
             return
         reply = direct_reply(line,self.backend.keys.morph)
         if reply:
@@ -1637,7 +1690,9 @@ class Session:
                 print("Не удалось загрузить локальный encoder.",error)
                 return
         try:
-            self.draft = self.encoder.draft(line,self.previous)
+            nominal = dialog_nominals.parse(self.encoder,line)
+            self.draft = (Draft(line,self.previous,[nominal]) if nominal
+                          else self.encoder.draft(line,self.previous))
             if self.guard is None:
                 self.guard = CardGuard(self.encoder.morph)
             self.draft.guard = self.guard
@@ -1669,7 +1724,7 @@ class Session:
             print(UNSUPPORTED)
             return
         # A question changes nothing in memory, so it needs no approval.
-        self.draft.quiet = (self.auto and not self.draft.joint and
+        self.draft.quiet = (not importing and self.auto and not self.draft.joint and
                             bool(self.draft.lines) and self.draft.lines[0].startswith("? "))
         try:
             self.preview_input()

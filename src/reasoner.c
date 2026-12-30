@@ -160,7 +160,7 @@ static Path relation_path(const Memory *m,const Facts *f,const Atom *goal,
     const char *start=goal->neg ? value : goal->subject;
     const char *end=goal->neg ? goal->subject : value;
     typedef struct { Id id; bool first,continuation; } Edge;
-    Edge edges[LIMIT];
+    Edge edges[CARD_CAPACITY];
     unsigned n=0;
     for(Id i=1;i<=m->count;i++) {
         const Card *card=memory_get(m,i);
@@ -191,7 +191,7 @@ static Path relation_path(const Memory *m,const Facts *f,const Atom *goal,
     }
     /* BFS visits each endpoint once. Keep original card IDs for the proof. */
     typedef struct { const char *name; unsigned parent; Id edge; } Visit;
-    Visit queue[LIMIT+1]={{start,0,0}};
+    Visit queue[CARD_CAPACITY+1]={{start,0,0}};
     unsigned count=1;
     for(unsigned head=0;head<count;head++) {
         for(unsigned i=0;i<n;i++) {
@@ -223,13 +223,13 @@ static Path relation_path(const Memory *m,const Facts *f,const Atom *goal,
 }
 
 typedef struct { Atom goal; Path suffix; } Node;
-#define NODES (4*LIMIT+1)
+#define NODES (4*CARD_CAPACITY+1)
 /* One search for each sign. Exclude only rules already on this branch,
    so a cycle cannot prove itself but independent alternatives remain usable. */
 typedef struct {
-    Id order[LIMIT];
+    Id order[CARD_CAPACITY];
     unsigned eligible; /* number of entries left after scope filtering */
-    bool active[LIMIT+1], exhausted;
+    bool active[CARD_CAPACITY+1], exhausted;
     unsigned calls;
 } Search;
 static Path reason_at(const Memory *,const Facts *,Card,Search *,bool *,unsigned);

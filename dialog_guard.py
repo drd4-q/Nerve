@@ -142,6 +142,8 @@ class CardGuard:
                     required.update(("на","ком" if "ком" in tokens else "чём"))
             if "кто-то" in text.lower() and "кто" not in text.lower().replace("кто-то",""):
                 required.discard("кто")
+            if tokens[:2]==["у","кого"] and any(a.kind=="h" and a.subject=="кто" for a in atoms):
+                required.add("кто")
             targets = covered | ({"кто"} if any(a.subject=="кто" for a in atoms) else set())
             # pymorphy also tags instrumental «чем» as a conjunction.
             # Only a comparative predicate licenses the conjunction here.
@@ -180,6 +182,11 @@ class CardGuard:
                 if atom.kind in ("p","r") and self.form((atom.action or atom.value).split("/")[0])[0] not in (
                         "хотеть","обещать","пообещать"):
                     raise IncompleteCard("Нельзя записать намерение или обещание как выполненное действие.")
+        if "уметь" in source and any(self.form(w)[1]=="INFN" for w in original):
+            if not any(a.kind in ("p","r") and "/" in (a.action or a.value)
+                       and self.form((a.action or a.value).split("/")[0])[0]=="уметь"
+                       for a in atoms):
+                raise IncompleteCard("Умение и действие должны остаться одним сказуемым.")
         for field in speakers:
             covered.update(self.keys(field))
         for a in atoms:
@@ -336,6 +343,11 @@ class CardGuard:
             if word=="ни":
                 if not any(a.neg for a in atoms):
                     lost.append(word)
+                continue
+            if word in ("каждый","каждая","каждое") and i==0 and len(atoms)==1 and atoms[0].kind=="b":
+                continue
+            if (word=="это" and i>0 and len(atoms)==1 and atoms[0].kind in ("b","m")
+                    and i+1<len(tokens) and tokens[i-1]==atoms[0].subject.lower()):
                 continue
             if word=="есть" and has and "у" in tokens:
                 continue

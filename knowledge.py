@@ -169,6 +169,9 @@ class Knowledge:
     def _resolve(self,q,backend,local):
         sources={}
         targets=set()
+        evidence=[]
+        # In document sessions answers must follow from local premises.
+        edges = (lambda *args: ()) if backend.document else self.edges
         def add(edge,kind,guid):
             if self.loaded>=MAX_IMPORT:
                 return False
@@ -189,7 +192,7 @@ class Knowledge:
                 if x.relation==q.relation and not x.neg and q.mode!="check" and (
                         x.value==q.value if reverse else x.subject==q.subject):
                     targets.add((x.subject,x.value))
-            for k,other,_,guid in self.edges(q.value if reverse else q.subject,q.relation,reverse):
+            for k,other,_,guid in edges(q.value if reverse else q.subject,q.relation,reverse):
                 edge=Query(other,q.relation,q.value) if reverse else Query(q.subject,q.relation,other)
                 if blocked(edge) or (q.mode=="check" and q.value!=other):
                     continue
@@ -215,7 +218,7 @@ class Knowledge:
                 if name in seen or name in denied or name==q.value:
                     continue
                 seen.add(name)
-                for k,parent,isclass,guid in self.edges(name,""):
+                for k,parent,isclass,guid in edges(name,""):
                     if parent in denied or (name!=q.subject and k!="b"):
                         continue
                     edge=Query(name,"",parent)
@@ -235,6 +238,7 @@ class Knowledge:
             answer=reply.strip().splitlines()[0] if reply.strip() else ""
             if not backend.proof or answer not in ("да","нет") or (q.mode!="check" and answer!="да"):
                 continue
+            evidence.extend(backend.proof)
             replies.append(answer if q.mode=="check" else self.label(s if q.mode=="reverse" else o))
             if q.mode=="check" and backend.full:
                 if not any(i in sources for i in backend.proof) and (direct:=backend.direct_reason()):
@@ -262,4 +266,6 @@ class Knowledge:
                 result+="\nИз базы Wikidata · "+" · ".join(proof)
         if reasons:
             result+="\n"+backend.words.reason(reasons)
+        if refs:=backend.citations(evidence):
+            result+="\n"+refs.rstrip()
         return result
