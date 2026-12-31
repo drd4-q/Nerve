@@ -7,6 +7,7 @@ import re
 import pymorphy3
 from graph import LOC, CAN, NEED, MOVE, IS, World, edges, routes
 import travel
+import tools
 
 HERE = "присутствие объекта"
 UNKNOWN = "неизвестно"
@@ -32,6 +33,9 @@ class Answer:
 
     def __str__(self):
         label = "Предположение — " if self.status=="guess" else ""
+        if self.gap and self.gap.kind=="tools" and self.gap.options:
+            return ("Предположение — подходят "+", ".join(self.gap.options)+".\n"+
+                    " ".join(self.chain[-2:]))
         parts = [label+self.value, " → ".join(self.chain)]
         if self.assumption:
             parts.append("Допущение — "+self.assumption)
@@ -127,10 +131,11 @@ def best(paths):
 
 class Planner:
     def __init__(self, world=None, vocabulary=None, fallback=None):
-        self.world=world or World((*edges(),*routes()))
+        self.world=world or World((*edges(),*routes(),*tools.criteria()))
         self.lang=(vocabulary if isinstance(vocabulary,Language) else Language(vocabulary or self.world.nodes))
         self.fallback=fallback
         self.confirmation=None
+        self.blocked=set()
         self.memory=Memory()
 
     def remember(self, statement):
@@ -207,37 +212,7 @@ class Planner:
     def choose(self, goal, requirement, options, tokens, end, reflexive, unbound):
         if requirement.head==HERE:
             return travel.plan(self,goal,requirement,options,tokens,end,reflexive,unbound)
-        need=requirement.head
-        prefix=[f"цель — {goal}", "нужно уметь "+need]
-        if len(options)!=2:
-            return unknown(*prefix,"Какие два средства сравнить?")
-        tools=[]
-        for choice in options:
-            names=[self.lang.word(t) for t in choice if self.world.isa(self.lang.word(t),"предмет")]
-            if len(names)!=1:
-                candidates=[t for t in choice if self.lang.word(t) not in self.lang.vocab and
-                            self.lang.morph.parse(t)[0].tag.POS=="NOUN"]
-                if not names and len(candidates)==1:
-                    x=self.lang.morph.parse(candidates[0])[0].normal_form
-                    return missing(IS,x,f"Нет связи «{x} → является → ?». К какому классу предметов это относится?",
-                                   ("предмет",),*prefix)
-                return unknown(*prefix,"Уточните названия двух предметов.")
-            tools.append(names[0])
-        available=[x for x in tools if x not in self.memory.broken]
-        paths={x:path for x in available if (path:=self.path(x,CAN,need))}
-        if not paths:
-            if not available:
-                return unknown(*prefix,"Оба средства недоступны. Что ещё можно взять?")
-            return missing(CAN,need,"Нет связи «? → умеет → "+need+"». Что обычно умеет это делать — "+
-                           " или ".join(available)+"?",available,*prefix)
-        if self.confirmation and self.confirmation[0]=="choice" and self.confirmation[1] in paths:
-            paths={self.confirmation[1]:paths[self.confirmation[1]]}
-        if len(paths)>1:
-            return missing("choice",goal,"Подходят несколько вариантов. Какой предпочитаете — "+
-                           " или ".join(paths)+"?",tuple(paths),*prefix)
-        value,path=next(iter(paths.items()))
-        return Answer(value,"guess",tuple(prefix+[value]),(requirement,)+path,
-                      "средство исправно и подходит для этой задачи.")
+        return tools.choose(self,goal,requirement,options,tokens,end)
 
     def solve(self, text):
         parts=[]
@@ -279,6 +254,9 @@ class Planner:
         if set(WORDS.findall(travel.EXCLUDE.sub("",body))) & {"не","нет","нельзя","если","без","кроме"}:
             return unknown("Как учесть это ограничение?")
         allowed={e.tail for e in self.world.edges if e.rel==NEED}
+        # Direct capabilities may also be the goal ("чем прошить?").
+        if not any(self.lang.spans(tokens,allowed)):
+            allowed.update(e.tail for e in self.world.edges if e.rel==CAN)
         allowed.update(travel.REFLEXIVE)
         matches=list(self.lang.spans(tokens,allowed))
         if not matches:
@@ -293,23 +271,27 @@ class Planner:
         _,j,verb=matches[0]
         goal=travel.REFLEXIVE.get(verb,verb)
         req=self.world.inc.get((goal,NEED),())
+        options=re.split(r"\b(?:или|либо)\b",parts[-1].casefold())
+        if not req and self.world.inc.get((goal,CAN)):
+            return tools.choose(self,goal,None,[WORDS.findall(x) for x in options],tokens,j)
         if not req:
             return missing(NEED,goal,f"Что нужно для цели «{goal}»?")
         if len(req)!=1:
             return unknown("Какое требование цели нужно выполнить?")
         if travel.EXCLUDE.search(body) and req[0].head!=HERE:
             return unknown("Какой предмет исключается?")
-        choices=re.split(r"\b(?:или|либо)\b",parts[-1].casefold())
-        return self.choose(goal,req[0],[WORDS.findall(x) for x in choices],tokens,j,goal!=verb,unbound)
+        return self.choose(goal,req[0],[WORDS.findall(x) for x in options],tokens,j,goal!=verb,unbound)
 
     def ask(self,text):
         answer=self.solve(text)
-        if not self.fallback or answer.status!="unknown" or (answer.gap and answer.gap.kind in ("ride","choice")):
+        if not self.fallback or answer.status!="unknown" or (answer.gap and answer.gap.kind in ("ride","choice","tools")):
             return answer
         # Each proposal is tested in isolation. No search over subsets of hidden data.
         # The fallback may only produce a suggestion. It never changes the session.
         candidates={}
         for edge in self.fallback(text,self.lang):
+            if (edge.head,edge.rel,edge.tail) in self.blocked:
+                continue
             probe=Planner(World(self.world.edges+(edge,)),self.lang)
             probe.memory=deepcopy(self.memory)
             guess=probe.solve(text)

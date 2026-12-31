@@ -1,59 +1,149 @@
-"""Interactive reasoning, with transient observations and a persistent user graph."""
+"""Interactive planner. Persistent edits are explicit, atomic and reversible."""
+from dataclasses import replace
+import re
 import sqlite3
 import sys
-from graph import World, edges, routes
+from graph import World, edges, routes, IS
 from plan import Planner, Memory, Language, WORDS
+from personal import Personal, database, describe, key, MIN_WEIGHT
+from teaching import example, natural, confirmation, valid_class, draft
+from tools import criteria, parse_reply, noun
 from travel import inspect
-from personal import Personal, database, explanation, describe
+
+HELP="/yes · /no · /links · /undo · /delete номер · /facts · /reset · /cancel · /guess связь | понятие · /quit"
 
 class Session:
     def __init__(self,store,partial=False,assisted=False):
         self.store=store
         raw=World(edges())
         self.fallback=None
+        self.classes={e.tail for e in (*raw.edges,*routes()) if e.rel==IS}
+        self.base=raw.edges
         if partial or assisted:
             from links import split
             visible,_=split(raw.edges)
             if assisted:
                 from suggest import Proposals
                 self.fallback=Proposals(visible)
-            self.base=visible.edges+routes()
-        else:
-            self.base=raw.edges+routes()
+            self.base=visible.edges
+        self.base+=routes()+tuple(criteria())
         self.known=set(raw.nodes)
         self.memory=Memory()
-        self.pending=None
+        self.clear()
         self.reload()
 
+    def clear(self):
+        self.pending=None
+        self.review=None
+        self.proof=()
+        self.correction=False
+        self.comparison=None
+        self.prompt=""
+
     def reload(self):
-        g=World(self.base+tuple(e for _,e in self.store.items()))
-        self.planner=Planner(g,Language(self.known.union(g.nodes)),self.fallback)
+        weights=self.store.changes()
+        self.adjusted=[replace(e,weight=weights[key(e)]) if key(e) in weights else e for e in self.base]
+        self.user=self.store.items()
+        self.invalid=set()
+        active=[e for e in self.adjusted if e.weight>=MIN_WEIGHT]
+        root=World(active)
+        for i,e in self.user:
+            if e.rel==IS and not valid_class(root,e.head,e.tail,self.classes):
+                self.invalid.add(i)
+            elif e.weight>=MIN_WEIGHT:
+                active.append(e)
+        all_edges=self.adjusted+[e for _,e in self.user]
+        vocab=self.known.union(x for e in all_edges for x in (e.head,e.tail))
+        self.existing={key(e) for e in all_edges}
+        self.planner=Planner(World(active),Language(vocab),self.fallback)
+        self.planner.blocked=self.existing.difference(key(e) for e in active)
         self.planner.memory=self.memory
 
-    def ask(self,text,confirmation=None):
-        self.planner.confirmation=confirmation
+    def ask(self,text,selection=None):
+        self.planner.confirmation=selection or self.comparison
         try:
             a=self.planner.ask(text)
         finally:
             self.planner.confirmation=None
+        self.proof=tuple(dict.fromkeys(e for e in a.evidence if e.weight and key(e) in self.existing))
         self.pending=(text,a.gap) if a.gap else None
-        out=str(a)
-        if a.gap and a.gap.kind not in ("ride","choice"):
-            out+="\nОтвет добавит общую связь в граф «от пользователя». Вес 0,70, другой вес через @. /cancel — отмена."
-        elif a.gap:
-            out+="\nТолько для этого разговора. /cancel — отмена."
+        self.prompt=""
+        if a.gap:
+            gap=a.gap
+            help_text={"ride":"Пример ответа — «да» или «нет».",
+                       "choice":"Пример ответа — «"+(gap.options[0] if gap.options else "да")+"».",
+                       "tools":"Например, «ножницы и нож» или «важен ровный край»."}
+            if gap.kind in help_text:
+                self.prompt=help_text[gap.kind]+" /cancel — выйти."
+            else:
+                self.prompt=example(gap)+" После ответа покажу, что сохранить. /cancel — выйти."
+        out=str(a)+("\n"+self.prompt if self.prompt else "")
+        if a.gap:
+            self.prompt=a.chain[-1]+" "+self.prompt
         return out
+
+    def repeat(self):
+        if self.correction:
+            return self.pick_prompt()
+        if self.review:
+            return confirmation(self.review)
+        return self.prompt
+
+    def pick_prompt(self):
+        return ("Какая связь неверна? Только она потеряет вес.\n"+
+                "\n".join(f"{i}. {natural(e)} ({e.weight:g})" for i,e in enumerate(self.proof,1))+
+                "\nНапример, «1». /cancel — ничего не менять.")
+
+    def rate(self,proof,positive):
+        rows=self.store.feedback(proof,positive)
+        self.clear()
+        self.reload()
+        return ("Подтверждено." if positive else "Изменена только указанная связь.")+"\n"+"\n".join(map(describe,rows))
+
+    def teach(self,text,gap=None):
+        try:
+            self.review=draft(text,gap,self.planner,self.classes,self.existing)
+        except ValueError as exc:
+            return str(exc)+" "+(self.prompt or "Например, «игла это инструмент, ей можно прошить».")
+        return confirmation(self.review)
+
+    def confirm(self,reply):
+        if reply in ("нет","/no"):
+            self.review=None
+            return "Ничего не записано. "+self.prompt
+        if reply not in ("да","/yes"):
+            return confirmation(self.review)
+        rows=self.review
+        ids=self.store.add(rows)
+        original=self.pending[0] if self.pending else None
+        comparison=self.comparison
+        self.clear()
+        self.reload()
+        out="\n".join(f"Сохранено №{i} — {describe(e)}" for i,e in zip(ids,rows))
+        if original:
+            self.comparison=comparison
+            out+="\n"+self.ask(original)
+        return out
+
+    def show(self):
+        changed=self.store.changes()
+        items=[f"№{i} {describe(e)}"+(" — неверный класс, не используется" if i in self.invalid else "")
+               for i,e in self.user]
+        items.extend(describe(e) for e in self.adjusted if key(e) in changed)
+        return "\n".join(items) or "Пользовательских связей нет."
 
     def handle(self,text):
         text=text.strip()
+        if not text:
+            return self.repeat()
         if text=="/reset":
-            self.pending=None
+            self.clear()
             self.planner.memory=self.memory=Memory()
             return "Память разговора очищена. Связи пользователя сохранены."
         if text=="/facts":
             return "\n".join(self.memory.sources()) or "Фактов нет."
         if text=="/links":
-            return "\n".join(f"№{i} {describe(e)}" for i,e in self.store.items()) or "Пользовательских связей нет."
+            return self.show()
         if text=="/undo" or text.startswith("/delete "):
             idx=None
             if text!="/undo":
@@ -61,11 +151,12 @@ class Session:
                 if not raw.isdecimal() or len(raw)>18:
                     return "Укажите номер из /links."
                 idx=int(raw)
-            if not self.store.remove(idx):
+            n=self.store.remove(idx)
+            if not n:
                 return "Нет такой пользовательской связи."
-            self.pending=None
+            self.clear()
             self.reload()
-            return "Связь удалена."
+            return "Связь удалена." if n==1 else f"Удалено связей — {n}."
         if text.startswith("/guess "):
             r,_,h=text[7:].partition("|")
             try:
@@ -74,17 +165,43 @@ class Session:
                 return "Предположение по обучающей части графа — "+", ".join(choices)
             except (ValueError,FileNotFoundError) as err:
                 return str(err)
-        if not text or text=="/cancel":
-            self.pending=None
+        if text=="/cancel":
+            self.clear()
             return "Отменено."
+        reply=text.casefold().strip(" .!")
+        if "?" in text and not text.startswith("/"):
+            following=self.pending and self.pending[1].kind=="tools"
+            if following and not self.review and not self.correction:
+                words=WORDS.findall(reply)
+                # “ножницы или нож?” can be an answer to a comparison request.
+                if not any(w in {"где","когда","кто","что","чем","как"} or
+                           any(t.tag.POS=="INFN" for t in self.planner.lang.morph.parse(w)) for w in words):
+                    reply=reply.rstrip("? ")
+                else:
+                    following=False
+            else:
+                following=False
+            if not following:
+                self.clear()
+                return self.ask(text)
+        if self.review:
+            return self.confirm(reply)
+        if self.correction:
+            n=reply.lstrip("№")
+            if not n.isdecimal() or len(n)>6 or not 1<=int(n)<=len(self.proof):
+                return self.pick_prompt()
+            return self.rate([self.proof[int(n)-1]],False)
+        if text in ("/yes","/no"):
+            if not self.proof:
+                return "Нет цепочки для оценки. "+self.repeat()
+            if text=="/yes":
+                return self.rate(self.proof,True)
+            self.correction=True
+            return self.pick_prompt()
         if text.startswith("/"):
-            return "/links · /undo · /delete номер · /facts · /reset · /cancel · /guess связь | понятие · /quit"
-        if "?" in text:
-            self.pending=None
-            return self.ask(text)
+            return HELP
         if self.pending:
             original,gap=self.pending
-            reply=text.casefold().strip(" .!")
             if gap.kind=="ride":
                 if reply in ("да","на ходу","да, на ходу","можно","едет"):
                     state="yes"
@@ -93,48 +210,60 @@ class Session:
                 elif inspect(self.planner,WORDS.findall(reply),text,gap.key):
                     state=self.memory.motion[gap.key][0]
                     if state=="uncertain":
-                        return "Этого недостаточно. Можно ехать своим ходом? Ответьте «да», «нет» или /cancel."
+                        return "Этого недостаточно. Можно ехать своим ходом? "+self.prompt
                 else:
-                    return "Можно ехать своим ходом? Ответьте «да», «нет» или /cancel."
+                    return "Можно ехать своим ходом? "+self.prompt
                 return self.ask(original,(gap.key,state))
             if gap.kind=="choice":
                 if reply=="нет":
-                    self.pending=None
-                    return "Отменено."
+                    return self.handle("/cancel")
                 if reply=="да" and len(gap.options)==1:
                     reply=gap.options[0]
                 if reply not in gap.options:
-                    return "Выберите один способ — "+" или ".join(gap.options)+"?"
+                    return "Выберите один способ — "+" или ".join(gap.options)+". "+self.prompt
                 return self.ask(original,("choice",reply))
+            if gap.kind=="tools":
+                if reply=="нет":
+                    return self.handle("/cancel")
+                lang=self.planner.lang
+                alternatives=parse_reply(lang,reply)
+                if alternatives:
+                    if not all(alternatives) or len(set(alternatives))!=len(alternatives):
+                        return "Уточните разные варианты. "+self.prompt
+                    self.comparison=("tools",alternatives,[],None)
+                elif noun(lang,reply) in gap.options:
+                    self.comparison=("tools",gap.options,[],noun(lang,reply))
+                else:
+                    self.comparison=("tools",gap.options,WORDS.findall(reply),None)
+                return self.ask(original)
             if reply in ("нет","не знаю","неизвестно"):
-                self.pending=None
-                return "Отменено."
-            try:
-                edge=explanation(gap,text,self.planner)
-                idx=self.store.add(edge)
-            except (ValueError,sqlite3.IntegrityError) as err:
-                return f"{err} Повторите ответ или /cancel."
-            self.reload()
-            return f"Сохранено №{idx} — {describe(edge)}. /undo отменит добавление.\n"+self.ask(original)
+                return self.handle("/cancel")
+            return self.teach(text,gap)
+        self.clear()
         if self.planner.remember(text):
             return "Запомнил."
-        return "неизвестно — уточните факт или задайте вопрос."
+        return self.teach(text)
 
 def main():
     store=Personal(database())
     try:
         session=Session(store,"--partial" in sys.argv,"--assisted" in sys.argv)
         if sys.stdin.isatty():
-            print("Цель и вопрос в одной строке. /facts /links /undo /delete номер /cancel /reset /quit")
+            print("Цель и вопрос в одной строке. "+HELP)
         for line in sys.stdin:
             if line.strip()=="/quit":
                 break
             try:
-                print(session.handle(line))
-            except sqlite3.Error as exc:
-                print("Ошибка базы связей. Проверьте /links.",exc)
+                out=session.handle(line)
+                if out:
+                    print(out)
+            except (sqlite3.Error,ValueError) as exc:
+                print("Не удалось выполнить запрос.",exc)
     finally:
         store.db.close()
 
 if __name__=="__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print()

@@ -5,14 +5,15 @@ from pathlib import Path
 import sys
 from graph import World,edges,routes
 from plan import Planner, Memory, Language
+from tools import criteria
 from links import split
 from suggest import Proposals
 
 def evaluate(folder):
     raw=World(edges())
     visible,_=split(raw.edges)
-    full=World(raw.edges+routes())
-    g=World(visible.edges+routes())
+    full=World(raw.edges+routes()+tuple(criteria()))
+    g=World(visible.edges+routes()+tuple(criteria()))
     lang=Language(full.nodes)
     systems={"full":Planner(full,lang),"visible":Planner(g,lang),"assisted":Planner(g,lang,Proposals(visible))}
     with (folder/"situations.tsv").open() as f:
