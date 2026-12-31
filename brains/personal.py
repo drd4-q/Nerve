@@ -47,6 +47,19 @@ class Personal:
             self.db.execute("""CREATE TABLE IF NOT EXISTS disabled_aspects(
               impf TEXT NOT NULL, perf TEXT NOT NULL, PRIMARY KEY(impf,perf))""")
 
+            self.db.execute("""CREATE TABLE IF NOT EXISTS aspect_decisions(
+              impf TEXT NOT NULL, perf TEXT NOT NULL, patient TEXT NOT NULL, role TEXT NOT NULL,
+              approved INTEGER NOT NULL CHECK(approved IN (0,1)),
+              PRIMARY KEY(impf,perf,patient,role))""")
+
+    def aspect_decisions(self):
+        return {tuple(k):bool(ok) for *k,ok in self.db.execute(
+                "SELECT impf,perf,patient,role,approved FROM aspect_decisions")}
+
+    def decide_aspect(self,key,approved):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO aspect_decisions VALUES(?,?,?,?,?)",(*key,int(approved)))
+
     def disabled_aspects(self):
         return frozenset(self.db.execute("SELECT impf,perf FROM disabled_aspects"))
 

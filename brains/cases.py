@@ -86,6 +86,15 @@ class Cases:
             result.append((i,v))
         return result
 
+    def predicates(self,words):
+        """A noun homograph can be an infinitive with an explicit patient."""
+        verbs=self.verbs(words)
+        if verbs:
+            return verbs
+        return [(i,p) for i,w in enumerate(words) for p in self.parse(w)
+                if p.is_known and p.tag.POS=="INFN" and p.tag.transitivity=="tran"
+                and self.phrase(words[:i]+words[i+1:],"accs",True)]
+
     def location(self,words):
         """Return both arguments and the original prepositional phrase."""
         pp=[i for i,w in enumerate(words) if w in {"в","во","на"}]
@@ -143,7 +152,7 @@ class Cases:
     def activity(self,words,place=None):
         modals=[t for t in words if t in MODAL]
         words=[w for w in words if w not in MODAL]
-        verbs=self.verbs(words)
+        verbs=self.predicates(words) if modals else self.verbs(words)
         if len(verbs)!=1 or len(modals)>1:
             return []
         i,v=verbs[0]
@@ -176,6 +185,8 @@ class Cases:
         return list(parses.pop()) if len(parses)==1 else []
 
     def located(self,words,place):
+        if MODAL.intersection(words):
+            return self.activity(words,place)
         verbs=self.verbs(words)
         if not verbs:
             return [(n,LOC,place) for n in self.series(words,"nomn")]
@@ -241,7 +252,7 @@ class Cases:
                     if goal:
                         return NEED,goal
             return None
-        verbs=self.verbs(rest)
+        verbs=self.predicates(rest)
         if len(verbs)!=1:
             return None
         i,v=verbs[0]

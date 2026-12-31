@@ -68,6 +68,7 @@ class Session:
         self.planner.blocked=self.existing.difference(key(e) for e in active)
         self.planner.memory=self.memory
         self.planner.actions.disabled=self.store.disabled_aspects()
+        self.planner.actions.decisions=self.store.aspect_decisions()
         for _,head,rel,tail,_,_,sentence,_ in self.store.citations():
             if rel in (LOC,AT):
                 loc=self.planner.cases.location(TOKEN.findall(sentence.casefold()))
@@ -86,6 +87,9 @@ class Session:
         self.prompt=""
         if a.gap:
             gap=a.gap
+            if gap.kind=="aspect":
+                self.prompt=a.chain[-1]
+                return self.prompt
             help_text={"ride":"Пример ответа — «да» или «нет».",
                        "choice":"Пример ответа — «"+(gap.options[0] if gap.options else "да")+"».",
                        "tools":"Например, «ножницы и нож» или «важен ровный край»."}
@@ -157,6 +161,9 @@ class Session:
         items.extend(describe(e) for e in self.adjusted if key(e) in changed)
         items.extend(f"Отключена видовая пара — {a} = {b}"
                      for a,b in sorted(self.planner.actions.disabled))
+        for (a,b,obj,role),ok in sorted(self.planner.actions.decisions.items()):
+            status="да" if ok else "нет"
+            items.append(f"Видовая пара {a} = {b} · {role} · {obj} — {status}")
         for triple,refs in self.references.items():
             items.append(" → ".join(triple)+"\n  "+"\n  ".join(refs))
         return "\n".join(items) or "Пользовательских связей нет."
@@ -270,6 +277,15 @@ class Session:
             if not n.isdecimal() or len(n)>6 or not 1<=int(n)<=len(self.proof):
                 return self.pick_prompt()
             return self.rate([self.proof[int(n)-1]],False)
+        if self.pending and self.pending[1].kind=="aspect" and reply in ("да","нет","/yes","/no"):
+            original,gap=self.pending
+            approved=reply in ("да","/yes")
+            self.store.decide_aspect(gap.decision,approved)
+            self.clear()
+            self.planner.actions.decisions=self.store.aspect_decisions()
+            if approved:
+                return self.ask(original)
+            return "неизвестно\nЗапомнил, что для этой задачи действия различаются."
         if text in ("/yes","/no"):
             if not self.proof and not (self.aspect and text=="/no"):
                 return "Нет цепочки для оценки. "+self.repeat()
@@ -281,6 +297,8 @@ class Session:
             return HELP
         if self.pending:
             original,gap=self.pending
+            if gap.kind=="aspect":
+                return self.repeat()
             if gap.kind=="ride":
                 if reply in ("да","на ходу","да, на ходу","можно","едет"):
                     state="yes"

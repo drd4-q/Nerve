@@ -24,6 +24,7 @@ class Gap:
     key: str
     options: tuple = ()
     target: str = ""
+    decision: tuple = ()
 
 @dataclass(frozen=True)
 class Answer:
@@ -198,11 +199,37 @@ class Planner:
         forms=self.prepositions.get((e.head,e.rel,e.tail),set())
         return next(iter(forms)) if len(forms)==1 else self.lang.place(e.tail)
 
+    @staticmethod
+    def roles(role):
+        if role==AT:
+            return {AT}
+        return {SUITS,NEED,CAN} if role==CAN else {AT,SUITS,NEED,CAN}
+
+    def suggest_aspect(self,goal,names,role):
+        verb=goal.split()[0]
+        roles=self.roles(role)
+        if self.actions.matches(goal,roles):
+            return None
+        declined=False
+        for e,key,decision in self.actions.alternatives(goal,roles):
+            item=e.tail if e.rel==AT else e.head
+            if item in self.memory.broken or names and item not in names:
+                continue
+            if role!=AT and (self.world.isa(item,"живое существо") or
+                            e.rel==AT and not names and self.world.isa(item,"место")):
+                continue
+            if decision is not None:
+                declined |= not decision
+                continue
+            other=key[1] if verb==key[0] else key[0]
+            prompt=f"{verb.capitalize()} — то же действие, что {other}? да/нет"
+            return Answer(UNKNOWN,"unknown",(prompt,),gap=Gap("aspect",verb,target=goal,decision=key))
+        if declined:
+            return unknown(f"Для «{goal}» нет подтверждённого соответствия.")
+        return None
+
     def grounded(self,goal,names,tokens,role=None):
-        relations={AT} if role==AT else {SUITS,NEED,CAN}
-        if role is None:
-            relations.add(AT)
-        matches=self.actions.matches(goal,relations)
+        matches=self.actions.matches(goal,self.roles(role))
         candidates={}
         for edge in matches:
             item=edge.tail if edge.rel==AT else edge.head
@@ -247,7 +274,7 @@ class Planner:
             matches=self.actions.matches(goal,{AT})
             found=tuple(e for e in matches if e.tail not in self.memory.broken)
             if not found:
-                return unknown(f"Не знаю, где выполняют действие «{goal}».")
+                return self.suggest_aspect(goal,(),AT) or unknown(f"Не знаю, где выполняют действие «{goal}».")
             out=[self.place_of(e) for e in found]
         else:
             found=self.world.inc.get((goal,NEED),())
@@ -367,6 +394,14 @@ class Planner:
         allowed.update(travel.REFLEXIVE)
         matches=list(self.lang.spans(tokens,allowed))
         if not matches:
+            if not target:
+                parsed=self.cases.specific_question(last) if not rest else None
+                if parsed and parsed[0]==CAN:
+                    role,target=parsed
+            if target:
+                proposal=self.suggest_aspect(target,names,role)
+                if proposal:
+                    return proposal
             goals=[t for t in tokens if any(p.tag.POS=="INFN" for p in self.lang.morph.parse(t))
                    and not self.world.links(t,MOVE)]
             if goals:
@@ -392,7 +427,7 @@ class Planner:
 
     def ask(self,text):
         answer=self.solve(text)
-        if not self.fallback or answer.status!="unknown" or (answer.gap and answer.gap.kind in ("ride","choice","tools")):
+        if not self.fallback or answer.status!="unknown" or (answer.gap and answer.gap.kind in ("ride","choice","tools","aspect")):
             return answer
         # Each proposal is tested in isolation. No search over subsets of hidden data.
         # The fallback may only produce a suggestion. It never changes the session.
@@ -402,6 +437,7 @@ class Planner:
                 continue
             probe=Planner(World(self.world.edges+(edge,)),self.lang)
             probe.actions.disabled=self.actions.disabled
+            probe.actions.decisions=self.actions.decisions
             probe.memory=deepcopy(self.memory)
             guess=probe.solve(text)
             if guess.status!="guess":

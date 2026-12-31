@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from graph import AT, NEED, CAN, SUITS
+from personal import TEXT, SOURCE
 
 @lru_cache(maxsize=1)
 def lexicon():
@@ -50,6 +51,18 @@ def partners():
     rows=Path(__file__).with_name("aspects-strict.tsv").read_text(encoding="utf8").splitlines()
     return load_partners(rows,lexicon()[0])
 
+@lru_cache(maxsize=1)
+def full_partners():
+    # Keep original pairs, including their orientation. Never follow two links.
+    pairs=defaultdict(list)
+    for line in Path(__file__).with_name("aspects-full.tsv").read_text(encoding="utf8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        a,b,source=line.split("\t")
+        for v in (a,b):
+            pairs[v].append((source,a,b))
+    return {v:tuple(sorted(rows)) for v,rows in pairs.items()}
+
 def explain(pair):
     a,b=pair
     return f"считаю, что {a} = {b} (из словаря)"
@@ -60,6 +73,8 @@ class Actions:
         self.verbs,self.nouns=lexicon()
         self.partners=partners()
         self.disabled=frozenset()
+        self.decisions={}
+        self.patient=lru_cache(maxsize=1024)(self._patient)
         self.index=defaultdict(list)
         for e in world.edges:
             if e.rel not in (AT,NEED,CAN,SUITS):
@@ -88,7 +103,68 @@ class Actions:
             if not converted:
                 return (head,tuple(words))
             words=converted
-        return (verb,tuple(words))
+        return (verb,self.patient(tuple(words)))
+
+    def _patient(self,words):
+        """Singular accusative of a plural head and agreeing modifiers.
+        Keep genitive dependents and reject ambiguous number conversions."""
+        # Try the full adjective + noun phrase before an adjective homograph.
+        for i in reversed(range(len(words))):
+            w=words[i]
+            if not all(self.cases.forms(x,{"ADJF","PRTF"},{"accs"}) for x in words[:i]):
+                continue
+            heads=self.cases.forms(w,{"NOUN"},{"accs"})
+            if not heads:
+                continue
+            if i+1<len(words) and not self.cases.phrase(list(words[i+1:]),"gent",True):
+                return words
+            if any(h.tag.number!="plur" or "Pltm" in h.tag for h in heads):
+                return words
+            # Several readings of the same word (пироги). Only accept a
+            # unique top analysis and verify the round trip through singular.
+            best=max(h.score for h in heads)
+            variants=set()
+            for h in heads:
+                if h.score!=best or not h.tag.gender:
+                    continue
+                singular=h.inflect({"accs","sing"})
+                plural=singular and singular.inflect({"accs","plur"})
+                if not plural or plural.word!=w:
+                    return words
+                mods=[]
+                for x in words[:i]:
+                    tags={"sing","accs",h.tag.gender}
+                    forms={q.word for p in self.cases.forms(x,{"ADJF","PRTF"},{"accs"})
+                           if p.tag.number=="plur" and "Apro" not in p.tag and (q:=p.inflect(tags))}
+                    if len(forms)!=1:
+                        return words
+                    mods.append(forms.pop())
+                variants.add((*mods,singular.word,*words[i+1:]))
+            return variants.pop() if len(variants)==1 else words
+        return words
+
+    def alternatives(self,goal,relations):
+        """Only a direct dictionary edge to an active, learned action.
+        Decisions are specific to the pair, the patient and the argument role."""
+        verb,obj=self.arguments(goal)
+        if not obj or not self.cases.phrase(list(obj),"accs",True):
+            return
+        for source,a,b in full_partners().get(verb,()):
+            pair=(a,b)
+            if pair in self.disabled or pair==self.partners.get(verb,(None,))[0]:
+                continue
+            other=b if verb==a else a
+            edges=self.index.get((other,obj),())
+            if not edges or a.endswith(("ся","сь"))!=b.endswith(("ся","сь")):
+                continue
+            if not all(any(p.is_known and p.tag.POS=="INFN" and p.normal_form==v and
+                           p.tag.aspect==aspect and p.tag.transitivity=="tran"
+                           for p in self.cases.parse(v)) for v,aspect in ((a,"impf"),(b,"perf"))):
+                continue
+            for e in edges:
+                if e.rel in relations and e.origin in (TEXT,SOURCE):
+                    key=(a,b," ".join(obj),e.rel)
+                    yield e,key,self.decisions.get(key)
 
     def accusative(self,words):
         forms=set()
@@ -119,6 +195,10 @@ class Actions:
         """Map original evidence to the optional pair needed to justify it."""
         verb,obj=self.arguments(goal)
         direct={e:None for e in self.index.get((verb,obj),()) if e.rel in relations}
+        if not direct and self.decisions:
+            for e,key,approved in self.alternatives(goal,relations):
+                if approved:
+                    direct[e]=key[:2]
         if verb not in self.partners:
             return direct
         pair,valency=self.partners[verb]
