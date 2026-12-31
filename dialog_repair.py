@@ -1,6 +1,8 @@
 """Conversation-only repair goals. No proposed goal is itself a fact."""
 import re
 from graph import AT
+from travel import alternatives
+from dialog_items import parse, inflect
 
 DAMAGE={"сломаться":"сломать","поломаться":"поломать",
         "порваться":"порвать","разбиться":"разбить"}
@@ -47,6 +49,11 @@ def agree(noun,pred):
     return noun.tag.number==pred.tag.number and (noun.tag.number=="plur" or noun.tag.gender==pred.tag.gender)
 
 
+def participle(morph,verb,noun):
+    return next((a.word for p in morph.parse(DAMAGE[verb])
+                 for a in p.lexeme if a.tag.POS=="PRTS" and agree(noun,a)),None)
+
+
 def state_phrase(line,morph,*,stopped=False):
     """Match the whole clause, including agreement and the optional possessor."""
     text=line.casefold().rstrip(".!?")
@@ -79,8 +86,7 @@ def state_phrase(line,morph,*,stopped=False):
                     state=v.word
                 elif v.tag.POS=="VERB" and v.tag.tense=="past" and v.normal_form in DAMAGE and len(rest)==1:
                     event=f"{name} {v.word}, а "
-                    state=next((a.word for p in morph.parse(DAMAGE[v.normal_form])
-                                for a in p.lexeme if a.tag.POS=="PRTS" and agree(n,a)),None)
+                    state=participle(morph,v.normal_form,n)
                     if not state:
                         continue
                 elif v.tag.POS=="VERB" and v.tag.tense=="past" and v.normal_form=="перестать" and rest[1:]==["работать"]:
@@ -96,13 +102,105 @@ def state_phrase(line,morph,*,stopped=False):
     return None
 
 
-def service_card(line,morph):
-    """Indefinite-person present, one patient and a locative, in any order."""
-    raw=line.casefold().rstrip(".!")
+def located_item(words,morph):
+    """Use identical keys for statements and questions with a stative verb."""
+    if item:=parse(morph," ".join(words)):
+        return item,"есть"
+    if len(words)<3:
+        return None
+    for i,w in enumerate(words):
+        if not any(v.tag.tense=="pres" and v.normal_form in {"стоять","лежать","висеть","находиться","храниться"}
+                   for v in morph.parse(w)):
+            continue
+        if item:=parse(morph," ".join(words[:i]+words[i+1:])):
+            if any(v.tag.tense=="pres" and v.tag.person=="3per" and
+                   v.tag.number==item.head.tag.number for v in morph.parse(w)):
+                return item,w
+    return None
+
+
+def item_cards(line,morph):
+    """Validate a whole noun phrase before creating an opaque Card key."""
+    if not re.fullmatch(r"[а-яё ]+[.?!]?",line.casefold()):
+        return None
+    words=line.casefold().rstrip("!?.").split()
+    if len(words)<3:
+        return None
+    ask=line.endswith("?")
+    mark="?" if ask else "+"
+    held=False
+    for i in range(len(words)-1):
+        if words[i:i+2]==["у","меня"]:
+            del words[i:i+2]
+            held=True
+            break
+    if held:
+        name=words[1:] if words[:1]==["есть"] else words
+        if item:=parse(morph," ".join(name)):
+            return line,[f"{mark} h меня {item.token()}"]
+    if not held and ask and words[0]=="где":
+        if located:=located_item(words[1:],morph):
+            item,verb=located
+            return line,[f"? где p {item.token()} {verb}"]
+    if not held and words[0]=="я" and len(words)>3:
+        verb=next((v for v in morph.parse(words[1]) if v.tag.POS=="VERB"
+                   and v.tag.tense=="past" and v.normal_form in {"починить","отремонтировать","сломать"}),None)
+        item=parse(morph," ".join(words[2:]),"accs")
+        if item and verb:
+            return line,[f"{mark} r я {verb.word} {item.token()}"]
+    # The predicate can precede or follow the complete name.
+    for size in (1,2):
+        for start in (0,len(words)-size):
+            pred=words[start:start+size]
+            name=words[:start]+words[start+size:]
+            if len(name)<2:
+                continue
+            neg=pred[0]=="не"
+            if neg and size==1:
+                continue
+            for v in morph.parse(pred[int(neg)]):
+                if not v.is_known:
+                    continue
+                stopped=(pred[1:]==["работать"] and v.tag.POS=="VERB"
+                         and v.tag.tense=="past" and v.normal_form=="перестать")
+                if not stopped and (size!=1+int(neg) or not (
+                    v.tag.POS=="PRTS" and v.normal_form in {*DAMAGE.values(),"починить","отремонтировать"}
+                    or v.tag.POS=="ADJS" and v.normal_form in ("исправный","неисправный")
+                    or v.tag.POS=="VERB" and (v.normal_form in DAMAGE and v.tag.tense=="past"
+                    or v.normal_form=="работать" and v.tag.tense=="pres" and v.tag.person=="3per"))):
+                    continue
+                item=parse(morph," ".join(name))
+                if not item:
+                    continue
+                if v.tag.number!=item.head.tag.number or v.tag.gender and not agree(item.head,v):
+                    continue
+                tag=item.token()
+                if held and ask:
+                    # Do not answer a two-part question using just one assertion.
+                    return None
+                lines=[f"+ h меня {tag}"] if held else []
+                action="/".join(pred[int(neg):])
+                lines.append(f"{mark} {'!' if neg else ''}p {tag} {action}")
+                checked=line
+                if not (ask or neg):
+                    if stopped:
+                        verb="работают" if v.tag.number=="plur" else "работает"
+                        checked=line.rstrip(".!")+", а "+" ".join(name)+" не "+verb+"."
+                        lines.append(f"+ !p {tag} {verb}")
+                    elif v.normal_form in DAMAGE:
+                        result=participle(morph,v.normal_form,item.head)
+                        if result:
+                            lines.append(f"+ p {tag} {result}")
+                return checked,lines
+
+
+def place_card(line,morph):
+    """A present repair service or the physical location of a named item."""
+    raw=line.casefold().rstrip(".!?")
     if not re.fullmatch(r"[а-яё ]+",raw):
         return None
     words=raw.split()
-    if len(words) not in (4,5):
+    if len(words)<4:
         return None
     for i,prep in enumerate(words[:-1]):
         if prep not in {"в","на","во"}:
@@ -116,19 +214,29 @@ def service_card(line,morph):
         if neg:
             j=rest.index("не")
             rest.pop(j)
-        if len(rest)!=2:
+        if len(rest)<2:
             continue
+        mark="?" if line.endswith("?") else "+"
+        if located:=located_item(rest,morph):
+            item,verb=located
+            if not neg or (j==i if verb=="есть" else rest.index(verb)==j):
+                return f"{mark} %{prep}:{place.normal_form} {'!' if neg else ''}p {item.token()} {verb}"
         for k,verb in enumerate(rest):
             if neg and j!=k:
                 continue
             if not any(p.tag.POS=="VERB" and p.tag.person=="3per" and p.tag.number=="plur"
                        and p.tag.tense=="pres" and p.normal_form in REPAIR for p in morph.parse(verb)):
                 continue
+            if len(rest)>2:
+                item=parse(morph," ".join(rest[:k]+rest[k+1:]),"accs")
+                if item:
+                    return f"{mark} %{prep}:{place.normal_form} {'!' if neg else ''}p {item.token()} impers/{verb}"
+                continue
             obj=rest[1-k]
             for n in morph.parse(obj):
                 if n.is_known and n.tag.POS=="NOUN" and n.tag.animacy=="inan" and n.tag.case=="accs":
                     patient=obj+":мн" if n.tag.number=="plur" else n.normal_form
-                    return f"+ %{prep}:{place.normal_form} {'!' if neg else ''}p {patient} impers/{verb}"
+                    return f"{mark} %{prep}:{place.normal_form} {'!' if neg else ''}p {patient} impers/{verb}"
 
 
 class Repairs:
@@ -144,19 +252,24 @@ class Repairs:
         self.pending=()
         self.why=""
 
+    def patient(self,item):
+        return inflect(self.lang.morph,item,"accs") if " " in item else self.lang.form(item,"accs")
+
     def prompt(self,items):
         self.pending=tuple(items)
         self.why="\n".join(dict.fromkeys(self.faults[x] for x in items))
         if len(items)>1:
-            return "Какой предмет вы имеете в виду — "+" или ".join(items)+"?"
-        patient=self.lang.form(items[0],"accs")
+            return "Какой предмет вы имеете в виду — "+alternatives(items)+"?"
+        patient=self.patient(items[0])
         return f"Хотите починить {patient}? да/нет"
 
     def reply(self,line,brain):
         reply=line.casefold().strip(" .!")
-        if reply in ("нет","/no",""):
+        if reply in ("нет","/no"):
             self.cancel()
             return "Хорошо. Уточните, что хотите сделать."
+        if len(self.pending)>1 and (item:=parse(self.lang.morph,reply,"accs")):
+            reply=item.form("nomn")
         if len(self.pending)>1 and reply in self.pending:
             return self.prompt([reply])
         if len(self.pending)==1 and reply in ("да","/yes"):
@@ -180,17 +293,21 @@ class Repairs:
             rest=rest[1:]
         if not rest:
             return None
-        if rest[0] in ("где","куда") and len(rest) in (2,3):
+        if rest[0] in ("где","куда") and len(rest)>=2:
             for i in range(1,len(rest)):
                 if not any(v.normal_form in REPAIR and (v.tag.POS=="INFN" or
                            v.tag.POS=="VERB" and v.tag.tense=="pres" and v.tag.person=="3per"
                            and v.tag.number=="plur") for v in self.lang.morph.parse(rest[i])):
                     continue
                 obj=rest[1:i]+rest[i+1:]
-                if not obj or obj[0] in ("его","её","ее","их"):
+                if not obj or len(obj)==1 and obj[0] in ("его","её","ее","их"):
                     items=focus or tuple(self.faults)
                     if len(items)==1:
                         return self.answer(items[0],brain)
+                elif len(obj)>1:
+                    item=parse(self.lang.morph," ".join(obj),"accs")
+                    if item:
+                        return self.answer(item.form("nomn"),brain)
                 elif (item:=brain.planner.cases.phrase(obj,"accs")):
                     return self.answer(item,brain)
         if not self.faults:
@@ -207,7 +324,7 @@ class Repairs:
     def answer(self,item,brain):
         p=brain.planner
         reasons=[]
-        patient=p.lang.form(item,"accs")
+        patient=self.patient(item)
         if item in self.faults:
             reasons.append(self.faults[item])
         # A storage location or a person's workplace is not a repair service.
@@ -218,7 +335,7 @@ class Repairs:
         proof=[]
         if not places:
             for subject,path in p.world.parents(item):
-                acc=p.lang.form(subject,"accs")
+                acc=self.patient(subject)
                 args=p.actions.arguments("чинить "+acc)[1]
                 for verb in sorted(REPAIR):
                     for e in p.actions.index.get((verb,args),()):
@@ -230,7 +347,7 @@ class Repairs:
                         places.append(phrase)
                         proof.extend((*path,e))
         if places:
-            result="Предположение — "+ " или ".join(dict.fromkeys(places))+"."
+            result="Предположение — "+alternatives(dict.fromkeys(places))+"."
             result+=f"\nЦель — починить {patient}. Точный адрес не установлен."
         else:
             result=f"Не знаю, где можно починить {patient}."

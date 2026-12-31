@@ -16,6 +16,7 @@ from graph import LOC, IS, NEED, CAN, MOVE
 from personal import Personal, database, TEXT, SOURCE, key
 from plan import WORDS, Gap
 import dialog_repair as repair
+import dialog_smalltalk as smalltalk
 
 HELP="""Вводите факты, вопросы и задачи обычными фразами.
 Ясный факт запоминаю в этом разговоре. При сомнении предложу выбор.
@@ -69,14 +70,20 @@ class Facts(dialog.Session):
         return None
 
     def phrase(self,line,*,importing=False):
-        card=repair.service_card(line,self.backend.keys.morph)
-        if card:
+        card=repair.place_card(line,self.backend.keys.morph)
+        parsed=(line,[card]) if card else repair.item_cards(line,self.backend.keys.morph)
+        if parsed:
+            checked,lines=parsed
             if self.guard is None:
                 self.guard=dialog.CardGuard(self.backend.keys.morph)
-            self.draft=dialog.Draft(line,self.previous,[card],guard=self.guard)
+            self.draft=dialog.Draft(checked,self.previous,lines,guard=self.guard)
             try:
                 self.preview_input()
-                self.draft.show()
+                self.draft.text=line
+                if line.endswith("?") and not importing:
+                    self.confirm()
+                else:
+                    self.draft.show()
             except ValueError as error:
                 self.reject(error)
             return
@@ -116,9 +123,9 @@ class Advice(Brain):
             self.prompt=f"На ходу ли {x}? Ответьте «да» или «нет»."
             answer=self.prompt
         elif state in ("no","flat"):
-            answer="Не могу предложить поездку своим ходом."
+            answer="Не могу предложить ехать своим ходом."
         else:
-            answer="неизвестно\nИсправности недостаточно, чтобы выбрать способ поездки."
+            answer="неизвестно\nИсправности недостаточно, чтобы выбрать способ передвижения."
         return answer+"\n"+cite(source)
 
     def ask(self,text,selection=None):
@@ -186,10 +193,11 @@ class Session:
                 place=c["place"]
                 if atom["kind"]=="PROPERTY" and val in repair.SERVICE:
                     phrase=place["relation"]+" "+p.lang.form(place["object"],"loct")
-                    self.repairs.sites.setdefault(x,{})[phrase]=(neg,cite(source))
+                    self.repairs.sites.setdefault(x.replace("/"," "),{})[phrase]=(neg,cite(source))
                     continue
                 if atom["kind"]!="PROPERTY" or val not in STATICS or place["relation"] not in ("в","на","у","во"):
                     continue
+                x=x.replace("/"," ")
                 y=place["object"]
                 prep=place["relation"]
                 places=self.places.setdefault(x,{})
@@ -210,14 +218,15 @@ class Session:
                 x,val=val,"pass/"+verb
             elif atom["kind"]!="PROPERTY":
                 continue
+            x=x.replace("/"," ")
             fault=val in repair.RESULTS or val in repair.DAMAGE or val in {"неисправен","неисправна","неисправно","неисправны"}
             working=val in {"работать","исправен","исправна","исправно","исправны"}
             repaired=val in {"pass/починить","pass/отремонтировать"}
             if not (fault or working or repaired and not neg):
                 continue
             broken=fault and not neg or working and neg
-            if broken and any(n.is_known and n.tag.POS=="NOUN" and n.tag.animacy=="inan"
-                              for n in p.lang.morph.parse(x)):
+            if broken and (repair.parse(p.lang.morph,x) or any(
+                    n.is_known and n.tag.POS=="NOUN" and n.tag.animacy=="inan" for n in p.lang.morph.parse(x))):
                 self.repairs.faults[x]=cite(source)
                 if neg and val=="работать" and d and repair.state_phrase(d.text,b.keys.morph,stopped=True)==x:
                     self.repairs.stopped[x]=cite(source)
@@ -251,8 +260,13 @@ class Session:
                 stream.truncate()
                 self.facts.confirm()
         out=stream.getvalue().strip()
-        if out.startswith("неизвестно") and not b.problem and re.fullmatch(r"где [а-яё]+\?",line.casefold()):
-            name=self.brain.planner.lang.word(WORDS.findall(line.casefold())[1])
+        if out.startswith("неизвестно") and not b.problem and re.fullmatch(r"где [а-яё ]+\?",line.casefold()):
+            target=line.casefold()[4:-1].strip()
+            if " " not in target:
+                name=self.brain.planner.lang.word(target)
+            else:
+                item=repair.parse(b.keys.morph,target)
+                name=item.form("nomn") if item else None
             location=self.brain.memory.where.get(name)
             if location:
                 place,source,phrase=location
@@ -430,8 +444,8 @@ class Session:
                     return out
                 if len(self.facts.backend.records)==before:
                     return out
-            focus=tuple(dict.fromkeys(c["claim"]["subject"] for c in list(self.seen.values())[before:]
-                                      if c["claim"]["subject"] in self.repairs.faults))
+            subjects=(c["claim"]["subject"].replace("/"," ") for c in list(self.seen.values())[before:])
+            focus=tuple(dict.fromkeys(x for x in subjects if x in self.repairs.faults))
             if focus:
                 prompt=self.repairs.question(question,b,focus)
                 if prompt:
@@ -456,7 +470,7 @@ class Session:
 
 def short_question(gap):
     """Display the planner's existing alternatives without selecting one."""
-    options=" или ".join(gap.options)
+    options=repair.alternatives(gap.options)
     if gap.kind=="ride":
         return f"На ходу ли {gap.key}? да/нет"
     if gap.kind=="choice":
@@ -489,6 +503,10 @@ class Console:
             if b.review:
                 return (self.why+"\n" if self.why else "")+b.repeat()
             return self.why or "Пока нет объяснения."
+        # Small talk leaves pending questions, memory and /why untouched.
+        chat=smalltalk.reply(line)
+        if chat:
+            return chat
         previous=b.pending
         out=self.session.handle(line)
         return self.display(line,out,previous)

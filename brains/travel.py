@@ -9,6 +9,13 @@ PRONOUN=re.compile(r"\bна (?:нём|нем|ней|них)\b")
 FAULT=r"(?:сломан[а-яё]*|поломан[а-яё]*|неисправ[а-яё]*|сломал[асьия]+|поломал[асьия]+)"
 FLAT=r"(?:спущен[а-яё]*|спустил[оаи]?|прокол[а-яё]*|сдул[а-яё]*)"
 
+def alternatives(values):
+    items=list(values)
+    if len(items)<3:
+        return " или ".join(items)
+    return ", ".join(items[:-1])+" или "+items[-1]
+
+
 def inspect(planner,words,source,target=None):
     """Bind a condition only to a unique carrier, or the theme of this request."""
     g=planner.world
@@ -197,19 +204,19 @@ def plan(p,goal,requirement,options,tokens,end,reflexive,unbound):
         return missing(MOVE,obj,f"Не знаю, что перемещает «{obj}». Какое действие это делает из вариантов «{'», «'.join(names)}»?",names,*prefix)
     if len(paths)!=1:
         if paths:
-            return missing("choice",obj,"Подходят несколько способов. Какой выбрать — "+" или ".join(paths)+"?",tuple(paths),*prefix)
-        alternatives=[]
+            return missing("choice",obj,"Подходят несколько способов. Какой выбрать — "+alternatives(paths)+"?",tuple(paths),*prefix)
+        other_methods=[]
         if g.isa(obj,"ручной транспорт"):
             if state!="flat":
-                alternatives.append("вести рядом")
-            alternatives.append("нести")
+                other_methods.append("вести рядом")
+            other_methods.append("нести")
         if g.isa(obj,"автотранспорт"):
-            alternatives.append("вызвать эвакуатор")
+            other_methods.append("вызвать эвакуатор")
         if repair and not dst:
-            alternatives.append("вызвать мастера")
-        if alternatives:
-            return missing("choice",obj,"Рассмотреть другие способы — "+" или ".join(alternatives)+"?",
-                           tuple(alternatives),*prefix,*blocked)
+            other_methods.append("вызвать мастера")
+        if other_methods:
+            return missing("choice",obj,"Рассмотреть другие способы — "+alternatives(other_methods)+"?",
+                           tuple(other_methods),*prefix,*blocked)
         return unknown(*prefix,*blocked,"Как доставить сам предмет?")
     value,path=next(iter(paths.items()))
     if value=="вызвать мастера":
@@ -222,5 +229,5 @@ def plan(p,goal,requirement,options,tokens,end,reflexive,unbound):
                 "вызвать эвакуатор":"эвакуатор доступен и подходит для этого транспорта."}.get(value,
                 "предмет ещё не на месте и выбранный способ доступен.")
     if not dst and value!="вызвать мастера":
-        caveat+=" Предполагается поездка в пункт ремонта."
+        caveat+=" Предполагается, что предмет нужно доставить в пункт ремонта."
     return Answer(value,"guess",tuple(prefix),(requirement,)+path,caveat)

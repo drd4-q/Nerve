@@ -261,6 +261,9 @@ def render(line,morph,calendar,utterances=None,used=None):
                     continue
             changed = form and form.inflect({case,"plur"} if tag=="мн" else {case})
             word = changed.word if changed else noun
+            if "/" in noun:
+                from dialog_items import inflect
+                word=inflect(morph,noun.replace("/"," "),case)
             answers.append((word.capitalize() if noun.istitle() else word)+(" от "+dependent if link else ""))
         elif target=="asof":
             day = timing.from_token("@"+value).day

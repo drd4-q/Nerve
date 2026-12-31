@@ -10,7 +10,7 @@ from plan import Planner, Memory, Language, WORDS
 from personal import Personal, database, describe, key, MIN_WEIGHT
 from teaching import example, natural, confirmation, valid_class, draft
 from tools import criteria, parse_reply, noun
-from travel import inspect
+from travel import inspect, alternatives as option_list
 from reading import Review, safe
 
 HELP="/learn файл · /report · /skipped · /yes · /no · /links · /undo · /delete номер · /facts · /reset · /cancel · /guess связь | понятие · /quit"
@@ -319,7 +319,7 @@ class Session:
                 if reply=="да" and len(gap.options)==1:
                     reply=gap.options[0]
                 if reply not in gap.options:
-                    return "Выберите один способ — "+" или ".join(gap.options)+". "+self.prompt
+                    return "Выберите один способ — "+option_list(gap.options)+". "+self.prompt
                 return self.ask(original,("choice",reply))
             if gap.kind=="tools":
                 if reply=="нет":

@@ -19,6 +19,9 @@ class Words:
         if "/от/" in word:
             head,tail=word.split("/от/",1)
             return self.noun(head,case)+" от "+tail
+        if "/" in word and all(part.isalpha() for part in word.split("/")):
+            from dialog_items import inflect
+            return inflect(self.morph,word.replace("/"," "),case)
         if "+" in word:
             return " и ".join(self.noun(x,case) for x in word.split("+"))
         if word=="~":

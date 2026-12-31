@@ -295,7 +295,7 @@ class Planner:
         if target and self.world.links(target,LOC) and target not in self.memory.where:
             matches=[e for e in self.world.links(target,LOC) if (target,e.tail) not in self.memory.excluded]
             if len(matches)>1:
-                alternatives=" или ".join(self.place_of(e) for e in matches)
+                alternatives=travel.alternatives(self.place_of(e) for e in matches)
                 return Answer(UNKNOWN,"unknown",(f"Есть несколько мест для «{target}».",
                                f"Какое имеется в виду — {alternatives}?"),tuple(matches))
             if len(matches)==1:
