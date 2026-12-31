@@ -83,7 +83,7 @@ invalid:
 
 /* The optional front end loads PyTorch only on the first ordinary phrase.
    Locate it next to this binary, regardless of the caller's working directory. */
-static void frontend(bool trace, bool brain, const char *flag) {
+static void frontend(const char *file, const char *flag, bool needs_backend) {
     char exe[4096],script[4096],python[4096];
     ssize_t n=readlink("/proc/self/exe",exe,sizeof exe-1);
     if(n<=0 || n>=(ssize_t)sizeof exe-1)return;
@@ -91,18 +91,22 @@ static void frontend(bool trace, bool brain, const char *flag) {
     const char *home=getenv("HOME");
     char *slash=strrchr(exe,'/');
     if(!slash || !home)return;
-    const char *file=brain?"brains/cli.py":"dialog_encoder.py";
     if(snprintf(script,sizeof script,"%.*s/%s",(int)(slash-exe),exe,file)>=(int)sizeof script)return;
     if(snprintf(python,sizeof python,"%s/ds/.venv/bin/python",home)>=(int)sizeof python)return;
     if(access(script,R_OK))return;
     if(access(python,X_OK))strcpy(python,"/usr/bin/python3");
-    if(brain) execl(python,python,"-B","-u",script,flag,(char *)NULL);
-    else execl(python,python,"-B","-u",script,exe,trace?"--trace":NULL,(char *)NULL);
+    if(needs_backend) execl(python,python,"-B","-u",script,exe,flag,(char *)NULL);
+    else execl(python,python,"-B","-u",script,flag,(char *)NULL);
     perror(file);
 }
 
 int main(int argc,char **argv) {
     static Engine engine;
+    if(argc==1) {
+        frontend("unified.py",NULL,true);
+        fputs("Не удалось запустить общий диалог.\n",stderr);
+        return 2;
+    }
     bool train=argc>1 && !strcmp(argv[1],"train");
     bool ask=argc>1 && !strcmp(argv[1],"ask");
     bool trace=argc>2 && !strcmp(argv[argc-1],"--trace");
@@ -112,14 +116,14 @@ int main(int argc,char **argv) {
     bool dialog=(nargs==2 || wire || manual) && !strcmp(argv[1],"dialog");
     if(argc>=2 && !strcmp(argv[1],"brain")) {
         if(argc==2 || (argc==3 && (!strcmp(argv[2],"--partial") || !strcmp(argv[2],"--assisted"))))
-            frontend(false,true,argv[2]);
+            frontend("brains/cli.py",argv[2],false);
         fputs("nerve brain [--partial|--assisted]\n",stderr);
         return 2;
     }
-    if(dialog && !wire && !manual)frontend(trace,false,NULL);
+    if(dialog && !wire && !manual)frontend("dialog_encoder.py",trace?"--trace":NULL,true);
     if(!dialog && !((ask && argc>=4) || ((train || (argc>1 && !strcmp(argv[1],"test"))) &&
                                (argc==2 || argc==3)))) {
-        fputs("nerve brain [--partial|--assisted]\nnerve dialog [--manual] [--trace]\nnerve ask CONTEXT QUESTION [QUESTION ...]\nnerve train|test [FILE.jsonl]\n",stderr);
+        fputs("nerve\nnerve brain [--partial|--assisted]\nnerve dialog [--manual] [--trace]\nnerve ask CONTEXT QUESTION [QUESTION ...]\nnerve train|test [FILE.jsonl]\n",stderr);
         return 2;
     }
     if(!load_properties(&engine.properties)) {

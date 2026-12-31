@@ -74,6 +74,9 @@ def choose(p,goal,requirement,options,tokens,end,*,direct=None,names=()):
                       if (g.isa(e.head,"предмет") or (e.origin==TEXT and not g.isa(e.head,"живое существо")))
                       and (not scoped or e.head in scoped)})
     available=[x for x in tools if x not in p.memory.broken]
+    for x in tools:
+        if x in p.memory.broken:
+            prefix.append(f"исключаю «{x}» (из разговора — «{p.memory.broken[x]}»)")
     if direct is not None:
         paths={x:tuple(direct[x]) for x in available if x in direct}
         if not paths:

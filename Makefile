@@ -46,3 +46,7 @@ knowledge.sqlite3: build_knowledge.py data/wikidata.jsonl
 
 test-knowledge: nerve knowledge.sqlite3
 	"$(HOME)/ds/.venv/bin/python" -B tests/knowledge.py
+
+.PHONY: test-unified
+test-unified: nerve knowledge.sqlite3
+	OMP_NUM_THREADS=1 "$(HOME)/ds/.venv/bin/python" -B tests/unified.py
