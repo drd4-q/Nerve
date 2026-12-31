@@ -1,6 +1,6 @@
 """Parse a short explanation into uncommitted graph edges."""
 import re
-from graph import Edge, IS, LOC, CAN, MOVE, NEED
+from graph import SUITS, AT, Edge, IS, LOC, CAN, MOVE, NEED
 from personal import SOURCE, WEIGHT
 from tools import noun
 
@@ -21,6 +21,8 @@ def example(gap):
         return f"Пример ответа — «{gap.options[0]}»."
     if gap.kind==LOC:
         return "Пример ответа — «в гараже»."
+    if gap.target:
+        return "Можно назвать действие или предмет. Например, «резать» или «ножницы»."
     return "Например, «резать» или «игла это инструмент, ей можно прошить»."
 
 def natural(e):
@@ -28,7 +30,13 @@ def natural(e):
         return f"{e.head} — это {e.tail}"
     if e.rel==CAN:
         return f"«{e.head}» умеет {e.tail}"
+    if e.rel==SUITS:
+        return f"«{e.head}» подходит для цели «{e.tail}»"
+    if e.rel==AT:
+        return f"место действия «{e.head}» — {e.tail}"
     if e.rel==NEED:
+        if e.origin=="из текста":
+            return f"«{e.head}» нужно для «{e.tail}»"
         return f"чтобы {e.tail}, нужно {e.head}"
     if e.rel==MOVE:
         return f"«{e.head}» перемещает «{e.tail}»"
@@ -37,6 +45,10 @@ def natural(e):
     return f"{e.head} → {e.rel} → {e.tail}"
 
 def confirmation(rows):
+    if len(rows)==1 and rows[0].rel==SUITS:
+        e=rows[0]
+        return (f"{e.head.capitalize()} подходит для этого? да/нет\n"
+                f"Цель — {e.tail}. Источник — {SOURCE}, вес {e.weight:g}. Пример ответа — «да».")
     return "Правильно ли, что "+" и ".join(natural(e) for e in rows)+"? да/нет\n"+ \
            f"Источник — {SOURCE}, вес {rows[0].weight:g}. Пример ответа — «да»."
 
@@ -114,8 +126,17 @@ def draft(text,gap,planner,classes,existing):
             raise ValueError("Это не ответ на текущий вопрос.")
     elif gap and re.fullmatch(LABEL,s):
         if kind==NEED:
-            validate_action(s)
-            add(s,NEED,k)
+            item=planner.cases.phrase(s.split(),"nomn")
+            if item and any(p.tag.POS=="INFN" for p in lang.morph.parse(s.split()[0])):
+                raise ValueError("Это предмет или действие? Уточните, например «уметь печь».")
+            if item:
+                if not gap.target:
+                    raise ValueError("Уточните цель вместе с предметом действия в новом вопросе.")
+                add(item,SUITS,gap.target)
+            else:
+                action=s.removeprefix("уметь ")
+                validate_action(action)
+                add(action,NEED,k)
         elif kind==IS:
             y=lang.word(s)
             add(k,IS,y)

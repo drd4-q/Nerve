@@ -5,7 +5,9 @@ from functools import lru_cache
 from math import prod
 import re
 import pymorphy3
-from graph import LOC, CAN, NEED, MOVE, IS, World, edges, routes
+from cases import Cases, STATIVE
+from actions import Actions
+from graph import AT, SUITS, LOC, CAN, NEED, MOVE, IS, World, edges, routes
 import travel
 import tools
 
@@ -21,6 +23,7 @@ class Gap:
     kind: str
     key: str
     options: tuple = ()
+    target: str = ""
 
 @dataclass(frozen=True)
 class Answer:
@@ -133,6 +136,9 @@ class Planner:
     def __init__(self, world=None, vocabulary=None, fallback=None):
         self.world=world or World((*edges(),*routes(),*tools.criteria()))
         self.lang=(vocabulary if isinstance(vocabulary,Language) else Language(vocabulary or self.world.nodes))
+        self.cases=Cases(self.lang)
+        self.actions=Actions(self.cases,self.world)
+        self.prepositions={}
         self.fallback=fallback
         self.confirmation=None
         self.blocked=set()
@@ -179,8 +185,84 @@ class Planner:
         return best(p+(e,) for h,p in self.world.parents(head)
                     for e in self.world.links(h,rel) if e.tail==tail)
 
+    def place_of(self,e):
+        forms=self.prepositions.get((e.head,e.rel,e.tail),set())
+        return next(iter(forms)) if len(forms)==1 else self.lang.place(e.tail)
+
+    def grounded(self,goal,names,tokens,include_place=True):
+        relations={SUITS,NEED,CAN}
+        if include_place:
+            relations.add(AT)
+        candidates={}
+        for edge in self.actions.find(goal,relations):
+            item=edge.tail if edge.rel==AT else edge.head
+            if self.world.isa(item,"живое существо"):
+                continue
+            if edge.rel==AT and not names and self.world.isa(item,"место"):
+                continue
+            candidates.setdefault(item,[]).append(edge)
+        if not candidates or names and candidates.keys().isdisjoint(names):
+            return None
+        # Another named option can have a separate proof via a general
+        # capability. It must not be reported as unknown in this case.
+        verb=goal.split()[0]
+        req=self.world.inc.get((verb,NEED),())
+        for name in names:
+            if name in candidates:
+                continue
+            path=self.path(name,CAN,verb)
+            if not path and len(req)==1 and req[0].head!=HERE:
+                skill=self.path(name,CAN,req[0].head)
+                if skill:
+                    path=(req[0],)+skill
+            if path:
+                candidates[name]=path
+        return tools.choose(self,goal,None,[],tokens,len(tokens),direct=candidates,names=names)
+
+    def specific(self,tokens):
+        match=self.cases.specific_question(tokens)
+        if not match:
+            return None
+        relation,goal=match
+        if relation==CAN:
+            direct=self.grounded(goal,[],tokens,include_place=False)
+            if direct:
+                return direct
+            if self.world.inc.get((goal,CAN)):
+                return tools.choose(self,goal,None,[tokens],tokens,len(tokens))
+            return None
+        if relation==AT:
+            found=tuple(e for e in self.actions.find(goal,{AT}) if e.tail not in self.memory.broken)
+            if not found:
+                return unknown(f"Не знаю, где выполняют действие «{goal}».")
+            out=[self.place_of(e) for e in found]
+        else:
+            found=self.world.inc.get((goal,NEED),())
+            if not found:
+                return unknown(f"Не знаю требований для «{goal}».")
+            out=[e.head for e in found]
+        return Answer(", ".join(out),"guess",(f"из текста о «{goal}»",", ".join(out)),found,
+                      "в вашей ситуации применимо описание из текста.")
+
     def lookup(self, tokens):
         words=[self.lang.word(t) for t in tokens]
+        # A confirmed location does not require a second, unrelated class assertion.
+        bare=[t for t in tokens if t not in {"где","обычно"}]
+        vs=self.cases.verbs(bare)
+        if len(vs)==1 and vs[0][1].normal_form in STATIVE and vs[0][1].tag.tense=="pres":
+            bare.pop(vs[0][0])
+        target=self.cases.phrase(bare,"nomn")
+        if target and self.world.links(target,LOC) and target not in self.memory.where:
+            matches=[e for e in self.world.links(target,LOC) if (target,e.tail) not in self.memory.excluded]
+            if len(matches)>1:
+                alternatives=" или ".join(self.place_of(e) for e in matches)
+                return Answer(UNKNOWN,"unknown",(f"Есть несколько мест для «{target}».",
+                               f"Какое имеется в виду — {alternatives}?"),tuple(matches))
+            if len(matches)==1:
+                e=matches[0]
+                place=self.place_of(e)
+                return Answer(place,"guess",(f"найти «{target}»","проверить обычное место",place),(e,),
+                              "предмет не переложили.")
         subject=[x for x in words if x in self.memory.where or self.world.isa(x,"предмет")
                  or self.world.isa(x,"живое существо")]
         if not subject and len(tokens)==2 and tokens[0]=="где":
@@ -206,8 +288,8 @@ class Planner:
         if len(matches)!=1:
             return unknown(f"Нет однозначного места для «{obj}». Какое место имеется в виду?")
         e=matches[0]
-        return Answer(self.lang.place(e.tail),"guess",(f"найти «{obj}»", "проверить обычное место",
-                      self.lang.place(e.tail)),(e,),"предмет не переложили. Факта о его месте нет.")
+        return Answer(self.place_of(e),"guess",(f"найти «{obj}»", "проверить обычное место",
+                      self.place_of(e)),(e,),"предмет не переложили. Факта о его месте нет.")
 
     def choose(self, goal, requirement, options, tokens, end, reflexive, unbound):
         if requirement.head==HERE:
@@ -245,6 +327,10 @@ class Planner:
             return unknown("Нет вопроса.")
         if any(set(WORDS.findall(p.casefold())) & (AMBIG-{"хочу"}) for p in rest):
             return unknown("Уточните условия или источник сведений.")
+        if not rest and not unbound:
+            exact=self.specific(last)
+            if exact:
+                return exact
         if "где" in last:
             if any("не" in WORDS.findall(p.casefold()) for p in rest):
                 return unknown("Какое место исключено?")
@@ -253,10 +339,18 @@ class Planner:
         tokens=WORDS.findall(body)
         if set(WORDS.findall(travel.EXCLUDE.sub("",body))) & {"не","нет","нельзя","если","без","кроме"}:
             return unknown("Как учесть это ограничение?")
-        allowed={e.tail for e in self.world.edges if e.rel==NEED}
+        target,names=self.actions.request(rest+[parts[-1]])
+        if target:
+            direct=self.grounded(target,names,tokens)
+            if direct:
+                return direct
+        allowed={e.tail for e in self.world.edges if e.rel==NEED and e.tail.split()[0] not in self.actions.nouns}
         # Direct capabilities may also be the goal ("чем прошить?").
         if not any(self.lang.spans(tokens,allowed)):
-            allowed.update(e.tail for e in self.world.edges if e.rel==CAN)
+            # A capability with a patient must match the entire action above.
+            # Never recover it by substring ("взбить сливки и масло").
+            allowed.update(e.tail for e in self.world.edges if e.rel==CAN
+                           and (not e.origin or " " not in e.tail))
         allowed.update(travel.REFLEXIVE)
         matches=list(self.lang.spans(tokens,allowed))
         if not matches:
@@ -264,8 +358,9 @@ class Planner:
                    and not self.world.links(t,MOVE)]
             if goals:
                 goal=goals[0]
-                return missing(NEED,goal,f"Нет связи «? → нужно для → {goal}». Что нужно уметь делать для этой цели? "
-                               "Назовите действие или «присутствие объекта».")
+                gap=Gap(NEED,goal,target=target or "")
+                question=f"Нет связи «? → нужно для → {goal}». Что нужно уметь делать для этой цели?"
+                return Answer(UNKNOWN,"unknown",(question,),gap=gap)
         if len(matches)!=1:
             return unknown("Какова одна основная цель?")
         _,j,verb=matches[0]

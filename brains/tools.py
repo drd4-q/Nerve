@@ -1,6 +1,7 @@
 """Tool search and comparison. Weight is evidence strength, never utility."""
 import re
-from graph import CAN, Edge
+from graph import AT, CAN, Edge
+from personal import TEXT
 from pathlib import Path
 
 def criteria():
@@ -37,14 +38,14 @@ def criterion(lang,words):
         forms.add("ровный")
     return forms
 
-def choose(p,goal,requirement,options,tokens,end):
+def choose(p,goal,requirement,options,tokens,end,*,direct=None,names=()):
     from plan import Answer, Gap, UNKNOWN, unknown, missing
     g,lang=p.world,p.lang
     need=requirement.head if requirement else goal
     prefix=[f"цель — {goal}"]
     if requirement:
         prefix.append("нужно уметь "+need)
-    explicit=()
+    explicit=names
     hint=[]
     selected=None
     if len(options)==1 and "и" in options[0]:
@@ -63,13 +64,22 @@ def choose(p,goal,requirement,options,tokens,end):
     material=next((lang.word(t) for t in tokens[end:] if g.isa(lang.word(t),"материал")),None)
     scope=f"{need} · {material}"
     scoped={e.head for e in g.edges if e.rel==scope and e.tail=="подходит"}
-    if explicit:
+    if direct is not None:
+        scoped=set()
+        tools=list(dict.fromkeys(explicit)) if explicit else sorted(direct)
+    elif explicit:
         tools=list(dict.fromkeys(explicit))
     else:
         tools=sorted({e.head for e in g.inc.get((need,CAN),())
-                      if g.isa(e.head,"предмет") and (not scoped or e.head in scoped)})
+                      if (g.isa(e.head,"предмет") or (e.origin==TEXT and not g.isa(e.head,"живое существо")))
+                      and (not scoped or e.head in scoped)})
     available=[x for x in tools if x not in p.memory.broken]
-    paths={x:path for x in available if (path:=p.path(x,CAN,need))}
+    if direct is not None:
+        paths={x:tuple(direct[x]) for x in available if x in direct}
+        if not paths:
+            return unknown(*prefix,"Не знаю подходящего доступного варианта.")
+    else:
+        paths={x:path for x in available if (path:=p.path(x,CAN,need))}
     if not paths:
         if tools and not available:
             return unknown(*prefix,"Все названные средства недоступны. Что ещё можно взять?")
@@ -99,11 +109,15 @@ def choose(p,goal,requirement,options,tokens,end):
             return Answer(UNKNOWN,"unknown",tuple(prefix+[reason,"Что важнее или какие средства сравнить?"]),
                           proof,gap=Gap("tools",goal,tuple(paths)))
     value,path=next(iter(paths.items()))
-    other=[x for x in available if x!=value and not p.path(x,CAN,need)]
+    other=[x for x in available if x!=value and
+           (x not in direct if direct is not None else not p.path(x,CAN,need))]
     if other:
         ordinal="второй" if len(tools)==2 and tools[0]==value else "первый" if len(tools)==2 else "остальные"
         prefix.append(f"про {ordinal} не знаю — «"+"», «".join(other)+"»")
     caveat="средство исправно и подходит для этой задачи."
+    if any(e.rel==AT for e in path):
+        prefix.append("указано место выполнения действия")
+        caveat="вам подходит тот же способ, что и в тексте."
     if any(e.rel==scope and e.tail!="подходит" for e in path):
         caveat="обычная бумага, ручная резка без направляющей. Это ориентир, точность не гарантирована."
     return Answer(value,"guess",tuple(prefix+[value]),base+path,caveat)

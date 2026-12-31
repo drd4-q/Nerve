@@ -6,6 +6,8 @@ from itertools import product
 from types import MappingProxyType
 
 IS, LOC, CAN, NEED, MOVE = RELATIONS = ("является", "находится", "умеет", "нужно для", "перемещает")
+AT = "место действия"  # Local reading graph only. Keep learned relation indices unchanged.
+SUITS = "подходит для"  # Confirmed item for one task, not a general capability.
 FILE = Path(__file__).with_name("world.txt")
 
 @dataclass(frozen=True, order=True)

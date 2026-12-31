@@ -3,14 +3,16 @@ from dataclasses import replace
 import re
 import sqlite3
 import sys
-from graph import World, edges, routes, IS
+from cases import TOKEN
+from graph import SUITS, World, edges, routes, IS, LOC, AT
 from plan import Planner, Memory, Language, WORDS
 from personal import Personal, database, describe, key, MIN_WEIGHT
 from teaching import example, natural, confirmation, valid_class, draft
 from tools import criteria, parse_reply, noun
 from travel import inspect
+from reading import Review, safe
 
-HELP="/yes · /no · /links · /undo · /delete номер · /facts · /reset · /cancel · /guess связь | понятие · /quit"
+HELP="/learn файл · /report · /skipped · /yes · /no · /links · /undo · /delete номер · /facts · /reset · /cancel · /guess связь | понятие · /quit"
 
 class Session:
     def __init__(self,store,partial=False,assisted=False):
@@ -29,6 +31,7 @@ class Session:
         self.base+=routes()+tuple(criteria())
         self.known=set(raw.nodes)
         self.memory=Memory()
+        self.reading=None
         self.clear()
         self.reload()
 
@@ -44,6 +47,10 @@ class Session:
         weights=self.store.changes()
         self.adjusted=[replace(e,weight=weights[key(e)]) if key(e) in weights else e for e in self.base]
         self.user=self.store.items()
+        self.references={}
+        for _,head,rel,tail,path,num,sentence,_ in self.store.citations():
+            self.references.setdefault((head,rel,tail),[]).append(
+                f"из текста · {safe(path)}, предложение №{num} — «{safe(sentence)}»")
         self.invalid=set()
         active=[e for e in self.adjusted if e.weight>=MIN_WEIGHT]
         root=World(active)
@@ -58,6 +65,11 @@ class Session:
         self.planner=Planner(World(active),Language(vocab),self.fallback)
         self.planner.blocked=self.existing.difference(key(e) for e in active)
         self.planner.memory=self.memory
+        for _,head,rel,tail,_,_,sentence,_ in self.store.citations():
+            if rel in (LOC,AT):
+                loc=self.planner.cases.location(TOKEN.findall(sentence.casefold()))
+                if loc and loc[0]==tail:
+                    self.planner.prepositions.setdefault((head,rel,tail),set()).add(loc[2])
 
     def ask(self,text,selection=None):
         self.planner.confirmation=selection or self.comparison
@@ -78,6 +90,9 @@ class Session:
             else:
                 self.prompt=example(gap)+" После ответа покажу, что сохранить. /cancel — выйти."
         out=str(a)+("\n"+self.prompt if self.prompt else "")
+        sources=dict.fromkeys(c for e in self.proof for c in self.references.get(key(e),()))
+        if sources:
+            out+="\n"+"\n".join(sources)
         if a.gap:
             self.prompt=a.chain[-1]+" "+self.prompt
         return out
@@ -109,8 +124,13 @@ class Session:
 
     def confirm(self,reply):
         if reply in ("нет","/no"):
-            self.review=None
-            return "Ничего не записано. "+self.prompt
+            if any(e.rel==SUITS for e in self.review):
+                self.clear()
+            else:
+                # Allow a corrected explanation, without repeating the original question.
+                self.review=None
+                self.prompt="Можно уточнить ответ или выйти через /cancel." if self.pending else ""
+            return "Ничего не записано."
         if reply not in ("да","/yes"):
             return confirmation(self.review)
         rows=self.review
@@ -130,13 +150,57 @@ class Session:
         items=[f"№{i} {describe(e)}"+(" — неверный класс, не используется" if i in self.invalid else "")
                for i,e in self.user]
         items.extend(describe(e) for e in self.adjusted if key(e) in changed)
+        for triple,refs in self.references.items():
+            items.append(" → ".join(triple)+"\n  "+"\n  ".join(refs))
         return "\n".join(items) or "Пользовательских связей нет."
+
+    def learn(self,name):
+        try:
+            report=Review.load(name,self.planner,self.classes)
+        except (OSError,UnicodeError,RuntimeError,ValueError) as exc:
+            return "Не удалось открыть текст UTF-8. "+safe(str(exc))
+        self.clear()
+        self.reading=report
+        return report.prompt(self.existing)
+
+    def decide(self,reply):
+        report=self.reading
+        c=report.current
+        if reply=="/cancel":
+            report.stopped=True
+            return "Остальные связи не записаны. "+report.summary()
+        if reply in ("да","/yes"):
+            known=key(c.edge) in self.existing
+            result=self.store.accept(c,report.path,known)
+            report.accepted+=1
+            report.added+=result=="new"
+            report.duplicates+=result=="duplicate"
+            msg={"new":"Связь и источник сохранены.","source":"Добавлен источник. Вес не изменён.",
+                 "duplicate":"Этот источник уже сохранён."}[result]
+            if result!="duplicate":
+                self.reload()
+        elif reply in ("нет","/no"):
+            msg="Пропущено."
+        else:
+            return report.prompt(self.existing)
+        report.cursor+=1
+        return msg+"\n"+report.prompt(self.existing)
 
     def handle(self,text):
         text=text.strip()
+        if text in ("/report","/skipped"):
+            if self.reading is None:
+                return "Сначала укажите /learn файл."
+            return self.reading.summary() if text=="/report" else self.reading.omissions()
+        if self.reading and self.reading.current and text not in ("/links","/facts","/reset"):
+            return self.decide(text.casefold().strip(" .!"))
+        if text=="/learn" or text.startswith("/learn "):
+            return self.learn(text[6:].strip())
         if not text:
             return self.repeat()
         if text=="/reset":
+            if self.reading:
+                self.reading.stopped=True
             self.clear()
             self.planner.memory=self.memory=Memory()
             return "Память разговора очищена. Связи пользователя сохранены."
@@ -156,6 +220,8 @@ class Session:
                 return "Нет такой пользовательской связи."
             self.clear()
             self.reload()
+            if n=="source":
+                return "Источник удалён. Прежняя связь сохранена."
             return "Связь удалена." if n==1 else f"Удалено связей — {n}."
         if text.startswith("/guess "):
             r,_,h=text[7:].partition("|")

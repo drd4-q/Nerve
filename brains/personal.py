@@ -7,6 +7,8 @@ from graph import Edge
 
 SOURCE="от пользователя"
 WEIGHT=.70
+TEXT="из текста"
+TEXT_WEIGHT=.55
 MIN_WEIGHT=.55
 
 def database():
@@ -35,6 +37,16 @@ class Personal:
             self.db.execute("""CREATE TABLE IF NOT EXISTS additions(
               id INTEGER PRIMARY KEY, batch INTEGER NOT NULL)""")
 
+            self.db.execute("""CREATE TABLE IF NOT EXISTS citations(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, head TEXT NOT NULL, rel TEXT NOT NULL,
+              tail TEXT NOT NULL, file TEXT NOT NULL, number INTEGER NOT NULL, sentence TEXT NOT NULL,
+              created INTEGER, UNIQUE(head,rel,tail,file,number,sentence))""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS history(
+              seq INTEGER PRIMARY KEY, batch INTEGER, citation INTEGER)""")
+
+    def citations(self):
+        return self.db.execute("SELECT id,head,rel,tail,file,number,sentence,created FROM citations ORDER BY id").fetchall()
+
     def items(self):
         return [(i,Edge(*data)) for i,*data in self.db.execute(
             "SELECT id, head, rel, tail, weight, source FROM personal ORDER BY id")]
@@ -42,29 +54,63 @@ class Personal:
     def changes(self):
         return {(h,r,t):w for h,r,t,w in self.db.execute("SELECT head,rel,tail,weight FROM adjustments")}
 
-    def add(self,edges):
+    def _insert(self,edges):
         ids=[]
-        with self.db:
-            for e in edges:
-                i=self.db.execute("INSERT INTO personal(head,rel,tail,weight,source) VALUES(?,?,?,?,?)",
-                                  (*key(e),e.weight,SOURCE)).lastrowid
-                ids.append(i)
-                self.db.execute("INSERT INTO additions VALUES(?,?)",(i,ids[0]))
+        for e in edges:
+            i=self.db.execute("INSERT INTO personal(head,rel,tail,weight,source) VALUES(?,?,?,?,?)",
+                              (*key(e),e.weight,e.origin or SOURCE)).lastrowid
+            ids.append(i)
+            self.db.execute("INSERT INTO additions VALUES(?,?)",(i,ids[0]))
+        self.db.execute("INSERT INTO history(batch) VALUES(?)",(ids[0],))
         return ids
+
+    def add(self,edges):
+        with self.db:
+            return self._insert(edges)
+
+    def accept(self,candidate,path,known):
+        e=candidate.edge
+        values=(*key(e),path,candidate.number,candidate.sentence)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("""SELECT 1 FROM citations WHERE head=? AND rel=? AND tail=?
+                                  AND file=? AND number=? AND sentence=?""",values).fetchone():
+                return "duplicate"
+            created=None if known else self._insert((e,))[0]
+            ref=self.db.execute("""INSERT INTO citations(head,rel,tail,file,number,sentence,created)
+                                   VALUES(?,?,?,?,?,?,?)""",(*values,created)).lastrowid
+            if known:
+                self.db.execute("INSERT INTO history(citation) VALUES(?)",(ref,))
+            return "source" if known else "new"
 
     def remove(self,idx):
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
             if idx is None:
-                row=self.db.execute("SELECT MAX(id) FROM personal").fetchone()
-                if row[0] is None:
-                    return False
-                group=self.db.execute("SELECT id FROM additions WHERE batch=(SELECT batch FROM additions WHERE id=?)",
-                                      row).fetchall()
-                rows=group or [row]
+                last=self.db.execute("SELECT batch,citation FROM history ORDER BY seq DESC LIMIT 1").fetchone()
+                if last and last[1]:
+                    self.db.execute("DELETE FROM citations WHERE id=?",(last[1],))
+                    self.db.execute("DELETE FROM history WHERE citation=?",(last[1],))
+                    return "source"
+                if last:
+                    rows=self.db.execute("SELECT id FROM additions WHERE batch=?",(last[0],)).fetchall()
+                else:
+                    # Databases created before the source history was introduced.
+                    row=self.db.execute("SELECT MAX(id) FROM personal").fetchone()
+                    if row[0] is None:
+                        return False
+                    rows=self.db.execute("SELECT id FROM additions WHERE batch=(SELECT batch FROM additions WHERE id=?)",
+                                         row).fetchall() or [row]
             else:
                 rows=[(idx,)]
+            for row in rows:
+                self.db.execute("""DELETE FROM citations WHERE (head,rel,tail) IN
+                                   (SELECT head,rel,tail FROM personal WHERE id=?)""",row)
             n=self.db.executemany("DELETE FROM personal WHERE id=?",rows).rowcount
             self.db.executemany("DELETE FROM additions WHERE id=?",rows)
+            self.db.execute("""DELETE FROM history
+                               WHERE (batch IS NOT NULL AND batch NOT IN (SELECT batch FROM additions))
+                               OR (citation IS NOT NULL AND citation NOT IN (SELECT id FROM citations))""")
             return n
 
     def feedback(self,proof,positive):
@@ -76,7 +122,7 @@ class Personal:
             for e in proof:
                 k=key(e)
                 current=user[k].weight if k in user else changes.get(k,e.weight)
-                if current!=e.weight or (e.origin==SOURCE and k not in user):
+                if current!=e.weight or (e.origin in (SOURCE,TEXT) and k not in user):
                     raise ValueError("Граф изменился. Задайте вопрос ещё раз.")
                 w=round(min(1.,current+.05) if positive else max(.01,current-.50),3)
                 if k in user:
