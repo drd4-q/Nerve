@@ -114,7 +114,7 @@ def calendar_day(match, text, morph, today):
         raise IncompleteCard(f"Проверьте дату «{match[0]}».") from error
 
 
-def extract(text,morph,today=TODAY):
+def extract(text,morph,today=TODAY,*,require_exact=False):
     """Consume complete spans. Never use a default day or clock for a bare fact."""
     clean = text
     def take(pattern):
@@ -151,11 +151,14 @@ def extract(text,morph,today=TODAY):
             if part!="-" and (not cm["minute"] or cm["part"]):
                 hour = hour%12 + (12 if part in ("день","вечер") else 0)
             elif part=="-" and not cm["minute"]:
-                raise AmbiguousHour(cm[0],hour)
-        if part not in ("-",part_at(hour)):
-            raise IncompleteCard("Час и часть дня не согласуются. Укажите время в формате ЧЧ:ММ.")
-        part = part_at(hour)
-        clock = f"{hour:02d}:{minute:02d}"
+                if require_exact:
+                    raise AmbiguousHour(cm[0],hour)
+                clock = f"~{hour:02d}"
+        if clock=="-":
+            if part not in ("-",part_at(hour)):
+                raise IncompleteCard("Час и часть дня не согласуются. Укажите время в формате ЧЧ:ММ.")
+            part = part_at(hour)
+            clock = f"{hour:02d}:{minute:02d}"
     clean = re.sub(r"\s+([.?!,])",r"\1"," ".join(clean.split())).strip(" ,")
     if not re.search(r"\w",clean):
         raise IncompleteCard("Указано время, пропущено событие.")

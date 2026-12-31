@@ -146,7 +146,8 @@ def compile_rule(encoder, text):
                 lines = shared.lines
             else:
                 for segment in segments:
-                    plain,when = extract(segment,encoder.morph)
+                    # A rule trigger must not silently fire at both 07:00 and 19:00.
+                    plain,when = extract(segment,encoder.morph,require_exact=not side)
                     cards = stamp(read_part(encoder,plain),when)
                     check_part(guard,segment,cards)
                     lines.extend(cards)

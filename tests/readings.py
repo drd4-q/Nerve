@@ -84,7 +84,7 @@ with TemporaryDirectory() as tmp:
         say("/reset")
         assert say("Андрей спал в семь?").startswith("неизвестно")
         fact("Андрей спал в семь утра.")
-        assert "19:00" in say("Андрей спал в семь?")
+        assert say("Андрей спал в семь?").splitlines()[0]=="да"
         say("/reset")
         assert say("Иван и Пётр подняли шкаф?").startswith("неизвестно")
         assert "вместе" in say("Иван и Пётр подняли шкаф.")

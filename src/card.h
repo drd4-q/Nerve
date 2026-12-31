@@ -14,11 +14,17 @@ enum { MISSING_SUBJECT=1, MISSING_VALUE=2, UNKNOWN_TIME=4 };
 /* Zero means unspecified in each dimension. Minutes are biased by one
    so midnight is distinct from an absent clock. Each rule atom has its
    own moment, including additional premises stored as AND_PART. */
-typedef struct { int date; unsigned short minute; unsigned char part; } Moment;
+typedef struct { int date; unsigned short minute; unsigned char part, hour12; } Moment;
 static inline bool same_moment(Moment a,Moment b) {
-    return a.date==b.date && a.minute==b.minute && a.part==b.part;
+    return a.date==b.date && a.minute==b.minute && a.part==b.part && a.hour12==b.hour12;
 }
-static inline bool dated(Moment a) { return a.date || a.minute || a.part; }
+static inline bool dated(Moment a) { return a.date || a.minute || a.part || a.hour12; }
+/* A bare hour is a pair of instants, never a minute on the 24-hour clock. */
+static inline bool clock_matches(Moment want,Moment at) {
+    if(!want.hour12)return !want.minute || want.minute==at.minute;
+    if(at.hour12)return at.hour12==want.hour12;
+    return at.minute && (at.minute-1)%720==(want.hour12%12)*60;
+}
 bool moment_read(const char *text,Moment *out);
 void moment_write(char key[64],Moment t);
 typedef struct {

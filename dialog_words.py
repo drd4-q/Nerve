@@ -3,7 +3,7 @@ import re
 
 import dialog_open
 from dialog_guard import fields
-from morph_actions import comparative
+from morph_actions import comparative, INVERSE
 
 
 def sentence(s):
@@ -159,6 +159,9 @@ class Words:
         forms.update({k:v for k,v in zip(canonical.split(),original.split()) if k!=v})
         def atom(i):
             k,neg,s,op,v = parts[i:i+5]
+            if k=="3" and op in INVERSE.values() and op in forms:
+                if self.keys.action(forms[op],"r") in INVERSE:
+                    s,v = v,s
             if k=="0":
                 v = forms.get(v,v)
             return " ".join(x for x in (("!" if int(neg) else "")+"pmhrsbx"[int(k)],s,forms.get(op,op),v) if x)

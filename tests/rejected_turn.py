@@ -41,7 +41,7 @@ with TemporaryDirectory() as tmp:
         assert say("Нина")=="неизвестно"
         assert not b.claims
         assert confirm("У Бориса есть билет.")=="#1"
-        assert "Уточните" in say("В восемь Родион пришёл.")
+        assert "Подтвердить?" in say("В восемь Родион пришёл.")
         say("/cancel")
         assert confirm("У него есть билет?").startswith("Кто:")
         assert say("Родион")=="неизвестно"
@@ -64,7 +64,7 @@ with TemporaryDirectory() as tmp:
         assert confirm("Он пришёл?")=="неизвестно"
         say("/reset")
         assert confirm("Рита пришла.")=="#1"
-        assert "Уточните" in say("В восемь Алла ушла.")
+        assert "Подтвердить?" in say("В восемь Алла ушла.")
         say("нет")
         assert confirm("Она пришла?").startswith("Кто:")
         assert say("Она").startswith("Кто:")

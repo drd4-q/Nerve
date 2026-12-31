@@ -3,6 +3,23 @@ from dataclasses import dataclass
 import re
 from dialog_guard import PRONOUN
 
+def coordinated_subject(commands, backend, history):
+    """Only explicitly coordinated subjects form a group, never arbitrary pairs."""
+    if len(commands)!=1 or not re.match(r"^[+?] (?:[@%^]\S+ )*!?[pr] они ",commands[0]):
+        return None
+    groups = set()
+    for idx,draft in history.items():
+        if not draft.group or draft.edited or not draft.applied or draft.applied[0][0]!=idx:
+            continue
+        if all(backend.records.get(i)==card for i,card in draft.applied):
+            groups.add(draft.group)
+    if not groups:
+        return None
+    listing,_ = backend.send("/actors они")
+    groups.update(row.split("\t")[0] for row in listing.splitlines())
+    return "они", [(name,True) for name in sorted(groups)]
+
+
 def actor_subject(commands, backend):
     """Return None outside the governed construction, possibly empty choices inside."""
     # A previous clause in the same transaction can introduce another
@@ -24,9 +41,15 @@ def actor_subject(commands, backend):
         return None
     pronoun = words[i+1].partition(":")[0].lower()
     listing,_ = backend.send("/actors "+pronoun)
+    # An explicit recipient or direct object cannot be the subject
+    # of the same non-reflexive event. Do not rank the remaining actors.
+    occupied = {words[-1].split(":")[0].casefold()}
+    occupied.update(w.split(":")[1].casefold() for w in words[1:i] if w.startswith("^datv:"))
     actors = []
     for row in listing.splitlines():
         name,gender,group = row.split("\t")
+        if name.casefold() in occupied:
+            continue
         forms = [p for p in morph.parse(name) if p.is_known and p.tag.POS=="NOUN"
                  and p.normal_form==name.lower() and p.tag.case=="nomn"]
         # Animacy alone cannot resolve an ambiguous homonym. Keep it as
@@ -67,8 +90,9 @@ class Clarification:
         slot = self.next_slot(morph)
         if not slot:
             return False
-        if self.people and slot[2] in ("он","она"):
+        if self.people and slot[2] in ("он","она","они"):
             names = list(self.people)
+            names = [x.replace("+"," и ") for x in names]
             options = ", ".join(names[:-1])+" или "+names[-1] if len(names)>1 else names[0]
             print("Кто: "+options+"?")
             return True
@@ -82,6 +106,12 @@ class Clarification:
         morph = backend.keys.morph
         i,j,word = self.next_slot(morph)
         name = line.removeprefix("=").strip().rstrip(".")
+        if self.people and word=="они":
+            name = re.sub(r"\s+и\s+", "+", name)
+            match = next((n for n in self.people if n.casefold()==name.casefold()),None)
+            if not match:
+                return False
+            name = match
         if (name.casefold() in {"да","нет","неизвестно"} or (PRONOUN.fullmatch(name) and name.casefold() not in ("я","ты","мы","вы"))
                 or not re.fullmatch(r"[^\W\d_]+(?:[-+][^\W\d_]+)*",name)):
             return False
@@ -89,7 +119,9 @@ class Clarification:
             return False
         if self.people and len(self.people)>1 and word in ("он","она") and name.lower() not in {n.lower() for n in self.people}:
             return False
-        if encoder:
+        if "+" in name and word=="они":
+            name += ":мн"
+        elif encoder:
             nouns = encoder.noun_list([name.lower()],"nomn")
             name = nouns[0] if nouns else encoder.noun(name)
         # Distributed readings of a single pronoun share a referent.

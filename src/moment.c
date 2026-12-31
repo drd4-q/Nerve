@@ -16,7 +16,8 @@ void moment_write(char key[64],Moment t) {
     if(!dated(t))return;
     char day[24]="-",clock[16]="-";
     if(t.date)snprintf(day,sizeof day,"%04d-%02d-%02d",t.date/10000,t.date/100%100,t.date%100);
-    if(t.minute)snprintf(clock,sizeof clock,"%02d:%02d",(t.minute-1)/60,(t.minute-1)%60);
+    if(t.hour12)snprintf(clock,sizeof clock,"~%02u",(unsigned)t.hour12);
+    else if(t.minute)snprintf(clock,sizeof clock,"%02d:%02d",(t.minute-1)/60,(t.minute-1)%60);
     snprintf(key,64,"%s/%s/%s",day,parts[t.part],clock);
 }
 bool moment_read(const char *s,Moment *out) {
@@ -35,7 +36,10 @@ bool moment_read(const char *s,Moment *out) {
             t.date=y*10000+m*100+d;
         }
         for(unsigned i=1;i<=4;i++)if(!strcmp(parts[i],part))t.part=i;
-        if(strcmp(clock,"-")) {
+        if(clock[0]=='~') {
+            if(t.part || sscanf(clock+1,"%2d",&h)!=1 || h<1 || h>12)return false;
+            t.hour12=h;
+        } else if(strcmp(clock,"-")) {
             if(sscanf(clock,"%2d:%2d",&h,&min)!=2 || h<0 || h>=24 || min<0 || min>=60 ||
                t.part!=part_at(h))return false;
             t.minute=h*60+min+1;

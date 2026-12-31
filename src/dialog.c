@@ -104,7 +104,7 @@ static bool parse_turn(Turn *t,char **w,int n) {
     }
     if(t->ask && i<n && !strncmp(w[i],"asof/",5)) {
         Moment today;
-        if(!moment_read(w[i++]+5,&today) || !today.date || today.part)return false;
+        if(!moment_read(w[i++]+5,&today) || !today.date || today.part || today.hour12)return false;
         t->asof=today.date;
     }
     if(i<n && w[i][0]=='@') {
@@ -266,6 +266,13 @@ static Candidates find(const Dialog *d,unsigned k) {
                              ?a->value:mention(c,j);
             if(!*name || !strcmp(name,"~"))continue;
             if(k==OTHER && (!strcmp(name,q->subject) || !strcmp(name,q->value)))continue;
+            /* A personal object pronoun is not reflexive. Re-check after
+               binding the subject; do not constrain arbitrary value gaps. */
+            if(wanted.gender && q->kind==RELATION) {
+                const char *other=d->pending.card.participant.object;
+                if(k==VALUE && (!strcmp(name,q->subject) || !strcmp(name,other)))continue;
+                if(k==SUBJECT && (!strcmp(name,q->value) || !strcmp(name,other)))continue;
+            }
             if(wanted.gender && (!strcmp(name,"я") || !strcmp(name,"ты") ||
                !strcmp(name,"мы") || !strcmp(name,"вы")))continue;
             /* A marked possession is not its own owner. */
@@ -401,7 +408,7 @@ static void open_answer(Dialog *d,const Turn *t) {
         } else if(a->neg && *c->participant.role)continue;
         Moment at=a->when;
         if((want.date && want.date!=at.date) || (want.part && want.part!=at.part) ||
-           (want.minute && want.minute!=at.minute) ||
+           !clock_matches(want,at) ||
            (*q->place.relation && !same_place(&q->place,&c->place)))continue;
         if(route) {
             /* The projected endpoint was filled during matching. */
@@ -599,24 +606,27 @@ static void finish(Dialog *d,Turn t,Id edit) {
 }
 static void resolve(Dialog *d) {
     Turn *t=&d->pending;
-    Candidates choices[SLOTS_PER_CARD]={0};
     d->waiting=false;
     for(unsigned k=0;k<SLOTS_PER_CARD;k++)if(t->hole[k]) {
-        choices[k]=find(d,k);
-        if(!choices[k].n) {
+        Candidates choices=find(d,k);
+        if(!choices.n) {
             d->has_last=false;
             fputs("неизвестно\n",d->out);
             return;
         }
-    }
-    for(unsigned k=0;k<SLOTS_PER_CARD;k++)if(t->hole[k]) {
-        if(choices[k].n>1 || choices[k].confirm) {
+        if(choices.n>1 || choices.confirm) {
+            /* Avoid a needless prompt if another slot has no candidate. */
+            for(unsigned j=k+1;j<SLOTS_PER_CARD;j++)if(t->hole[j] && !find(d,j).n) {
+                d->has_last=false;
+                fputs("неизвестно\n",d->out);
+                return;
+            }
             d->waiting=true;
             d->slot=k;
-            prompt(d,choices[k]);
+            prompt(d,choices);
             return;
         }
-        bind_slot(d,k,choices[k].names[0]);
+        bind_slot(d,k,choices.names[0]);
     }
     finish(d,*t,0);
 }

@@ -195,7 +195,8 @@ def moment(raw,calendar):
         delta = (timing.date.fromisoformat(m.day)-timing.TODAY).days
         parts.append(calendar.get(m.day) or next((k for k,v in timing.DAYS.items() if v==delta),m.day))
     if m.clock!="-":
-        parts.append("в "+m.clock)
+        hour = timing.HOURS[int(m.clock[1:])] if m.clock.startswith("~") else m.clock
+        parts.append("в "+hour)
     elif m.part!="-":
         parts.append(next(k for k,v in timing.PARTS.items() if v==m.part))
     return " ".join(parts)

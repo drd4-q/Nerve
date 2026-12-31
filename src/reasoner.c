@@ -81,7 +81,7 @@ static bool functional_conflict(const Memory *m,const Facts *f,const Atom *goal,
 static bool occurrence(const Memory *m,const Facts *f,Id id,Atom goal,FactScope scope) {
     const Atom *a=&memory_get(m,id)->claim;
     Moment t=a->when, query=goal.when;
-    if(goal.neg || !dated(query) || t.date!=query.date || query.minute ||
+    if(goal.neg || !dated(query) || t.date!=query.date || query.minute || !clock_matches(query,t) ||
        (query.part && query.part!=t.part) || same_moment(t,query) ||
        (goal.kind!=PROPERTY && goal.kind!=RELATION) || f->relation[id])return false;
     scope.when=goal.when=t;
@@ -138,7 +138,7 @@ static Path clock_order(const Memory *m,const Facts *f,const Atom *g,FactScope s
         Moment t=a->when;
         if(k==2 || (scope.when.date && scope.when.date!=t.date) ||
            (scope.when.part && scope.when.part!=t.part) ||
-           (scope.when.minute && scope.when.minute!=t.minute))continue;
+           !clock_matches(scope.when,t))continue;
         if(a->neg || !t.minute || (ids[k] && !same_moment(t,times[k])))return none;
         ids[k]=i;
         times[k]=t;

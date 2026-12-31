@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 import re
 from dialog_time import IncompleteCard, verify_time
+from dialog_nominals import named
 from morph_actions import comparative, person_name, item_noun
 
 PRONOUN = re.compile(r"(?<!\w)(я|ты|мы|вы|меня|мне|мной|мною|тебя|тебе|тобой|тобою|нас|нам|нами|вас|вам|вами|он[аои]?|его|него|е[её]|не[её]|ему|нему|ей|ней|ею|нею|н[её]м|ним|им|ими|ними|их|них)(?!\w)", re.I)
@@ -126,6 +127,12 @@ class CardGuard:
     def check(self, text, lines, *, edited=False, replacements=()):
         text = verify_time(text,lines,self.morph)
         atoms,times,speakers = fields(lines)
+        if text and len(atoms)==1 and atoms[0].kind=="m" and "называется" in text.lower():
+            a=atoms[0]
+            if (not a.neg and lines[0].startswith("+ m ") and
+                    named(self.morph,text)==(a.subject.casefold(),a.value.casefold())):
+                # The copula is represented by membership with reversed roles.
+                text = a.subject+" — "+a.value
         original = TOKEN.findall(text)
         tokens = [w.lower() for w in original]
         source = [self.form(w)[0] for w in original]

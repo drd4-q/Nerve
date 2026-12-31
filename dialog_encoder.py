@@ -20,7 +20,7 @@ import dialog_clauses
 from knowledge import Knowledge
 from dialog_words import Words
 from dialog_ui import HELP, UNSUPPORTED, direct_reply, plain_result
-from dialog_gap import Clarification, actor_subject
+from dialog_gap import Clarification, actor_subject, coordinated_subject
 from dialog_conditions import bind_rule, compile_rule
 from morph_actions import PredicateKeys, comparative, person_name, item_noun
 from dialog_guard import CardGuard, IncompleteCard, PRONOUN
@@ -472,7 +472,13 @@ class Encoder:
             return None
         if len(reading.lines)>MAX_CARDS:
             raise TooManyCards(len(reading.lines))
-        return Draft(text,"",reading.lines,joint=reading.joint)
+        group = ""
+        if (reading.actors and len(reading.actors)>1
+                and all(not PRONOUN.fullmatch(s.split(":")[0]) for s in reading.actors)):
+            names = {s.split(":")[0] for s in reading.actors}
+            if len(names)==len(reading.actors):
+                group = "+".join(sorted(names))
+        return Draft(text,"",reading.lines,joint=reading.joint,group=group)
 
     def conditional(self, text):
         line = compile_rule(self,text)
@@ -661,7 +667,7 @@ def unpack(parts):
         if len(parts)>i and parts[i]:
             moment = timing.from_token("@"+parts[i])
             card[key] = moment.fields()
-            if key=="when" and moment.clock!="-":
+            if key=="when" and ":" in moment.clock:
                 h,m = map(int,moment.clock.split(":"))
                 card["time"] = 60*h+m
     if len(parts)>21 and parts[21]:
@@ -945,6 +951,7 @@ class Draft:
     residual: tuple = ()
     parts: list = field(default_factory=list)
 
+    group: str = ""
     field_indices: list = field(default_factory=list)
     field_descriptions: list = field(default_factory=list)
 
@@ -1269,7 +1276,8 @@ class Session:
         if not resolved and self.check_gap(commands):
             return
         if not resolved:
-            selection = actor_subject(commands,self.backend)
+            selection = (coordinated_subject(commands,self.backend,self.history)
+                         or actor_subject(commands,self.backend))
             if selection is not None:
                 pronoun,people = selection
                 if len(people)!=1 or not people[0][1]:
@@ -1277,7 +1285,8 @@ class Session:
                     self.clarifying.prompt(self.backend.keys.morph)
                     return
                 # Bind only the subject. C still resolves object pronouns.
-                commands = [re.sub(rf"(?<=r ){pronoun}(?::\S+)?(?= )",lambda _:people[0][0],line)
+                actor = people[0][0] + (":мн" if "+" in people[0][0] else "")
+                commands = [re.sub(rf"(?<=[pr] ){pronoun}(?::\S+)?(?= )",lambda _:actor,line)
                             for line in commands]
         multi = len(d.lines)>1
         if multi:

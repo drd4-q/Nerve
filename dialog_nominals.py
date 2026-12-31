@@ -56,11 +56,29 @@ def possession(parser,body,ask):
     return " ".join(["?" if ask else "+","!h" if negative else "h",subject,value])
 
 
+def named(morph,text):
+    """A present, affirmative naming statement introduces a class member."""
+    match = re.fullmatch(rf"({WORD}) называется (?:«({WORD})»|({WORD}))",
+                         " ".join(text.rstrip(".!").casefold().split()))
+    if not match:
+        return None
+    role,quoted,plain = match.groups()
+    label = quoted or plain
+    if (not singular(morph,role) or not singular(morph,label)
+            or role==label or not (quoted or text.rstrip(".!").split()[-1].istitle())):
+        return None
+    return label,role
+
+
 def parse(parser,text):
     ask=text.endswith("?")
     body=" ".join(text.rstrip(".!?").casefold().split())
     if "у" in body.split():
         return possession(parser,body,ask)
+    naming = named(parser.morph,text)
+    if naming:
+        label,role = naming
+        return f"+ m {parser.noun(label)} {role}"
     rule=CLASS.fullmatch(body)
     if rule:
         quantifier,sub,sup=rule.groups()

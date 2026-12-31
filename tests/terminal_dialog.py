@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as folder:
             assert turn("Она уснула?").startswith("Кто:")
             assert s.clarifying
         elif state=="time":
-            reply=say("Нина приехала в семь.")
+            reply=say("Если Нина приехала в семь, то дом открыт.")
             assert "07:00" in reply and "19:00" in reply
         elif state=="group":
             reply=say("Юра и Антон подняли шкаф.")

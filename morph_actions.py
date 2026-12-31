@@ -21,6 +21,11 @@ def item_noun(parses, case):
     return max(options, key=lambda p:(p.score,p.tag.animacy=="inan"),default=None)
 
 
+# Lexical inverses share one ordered scale. Never infer an inverse
+# merely from a different adjective or from a negated comparison.
+INVERSE = {"cmp/дорогой": "cmp/дешёвый"}
+
+
 class PredicateKeys:
     def __init__(self, morph):
         self.morph = morph
@@ -130,6 +135,9 @@ class PredicateKeys:
                                  any(p.tag.tense=="futr" and p.tag.aspect=="perf"
                                      for p in self.morph.parse(token)))
                     key = ("upon/" if completed else "when/")+key[4:]
+                if kind=="r" and key in INVERSE and i+3<len(parts):
+                    parts[i+1],parts[i+3] = parts[i+3],parts[i+1]
+                    key = INVERSE[key]
                 parts[i+2] = key
             i += 4 if kind=="r" else 3
             if i>=len(parts) or parts[i] not in ("&",">"):
