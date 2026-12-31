@@ -1,5 +1,6 @@
 """One conversational front end. C owns assertions, Personal owns general knowledge."""
 from contextlib import redirect_stdout
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 import re
@@ -11,7 +12,7 @@ from dialog_document import sentences
 
 sys.path.insert(0,str(Path(__file__).resolve().parent/"brains"))
 from cli import Session as Brain
-from graph import LOC
+from graph import LOC, IS, NEED, CAN, MOVE
 from personal import Personal, database, TEXT, SOURCE, key
 from plan import WORDS, Gap
 
@@ -19,6 +20,7 @@ HELP="""Вводите факты, вопросы и задачи обычным
 Ясный факт запоминаю в этом разговоре. При сомнении предложу выбор.
 /load файл — прочитать текст как факты разговора. После /reset они исчезнут.
 /learn файл — предложить общие связи. Только подтверждённые останутся после выхода.
+/why — показать объяснение и источники, не прерывая уточнения.
 /facts — факты разговора. /links — общие связи пользователя и источники.
 /skipped — пропуски последнего файла. /report — отчёт о /learn.
 /yes и /no — оценка последнего совета. /undo и /delete номер — отмена записи в графе.
@@ -391,11 +393,106 @@ class Session:
             return self.task(line)
         return self.fact(line)
 
+def short_question(gap):
+    """Display the planner's existing alternatives without selecting one."""
+    options=" или ".join(gap.options)
+    if gap.kind=="ride":
+        return f"На ходу ли {gap.key}? да/нет"
+    if gap.kind=="choice":
+        return f"Какой способ выбрать — {options}?" if len(gap.options)>1 else f"Подходит способ «{options}»? да/нет"
+    if gap.kind=="tools":
+        return f"Что выбрать — {options}? Или назовите критерий." if options else "Какие средства сравнить?"
+    if gap.kind==MOVE:
+        return f"Что перемещает «{gap.key}» — {options}?"
+    if gap.kind==IS:
+        return f"Что такое «{gap.key}»? Например, {options}."
+    if gap.kind==CAN:
+        return f"Чем можно выполнить действие «{gap.key}»?" + (f" Варианты — {options}." if options else "")
+    if gap.kind==NEED:
+        return f"Что нужно уметь, чтобы {gap.target or gap.key}? Назовите действие или предмет."
+    if gap.kind==LOC:
+        return f"Где обычно искать «{gap.key}»?"
+    return None
+
+
+class Console:
+    """Presentation only. /why reads the last explanation without sending a reply."""
+    def __init__(self,session):
+        self.session=session
+        self.why=""
+
+    def handle(self,line):
+        line=line.strip()
+        b=self.session.brain
+        if line=="/why":
+            if b.review:
+                return (self.why+"\n" if self.why else "")+b.repeat()
+            return self.why or "Пока нет объяснения."
+        previous=b.pending
+        out=self.session.handle(line)
+        return self.display(line,out,previous)
+
+    def display(self,line,out,previous):
+        b=self.session.brain
+        if line in ("/reset","/cancel"):
+            self.why=""
+            return out
+        if not out or line in ("/help","/facts","/links","/skipped","/report") or line.startswith("/find "):
+            return out
+        if out.startswith("Сначала завершите уточнение"):
+            return out
+        if self.session.choice:
+            self.why=f"«{self.session.choice}» можно понять как вопрос о фактах или просьбу о совете."
+            return "Нужен факт или совет?"
+        if b.reading and b.reading.current:
+            # /learn is an explicit review of a citation before a persistent write.
+            self.why=out
+            return out
+        if b.correction:
+            return "\n".join(b.pick_prompt().splitlines()[:-1])
+        if b.review:
+            return b.repeat().splitlines()[0]
+        if b.pending:
+            gap=b.pending[1]
+            if b.pending is previous and out=="Ничего не записано.":
+                return out
+            if b.pending is not previous:
+                details=out.removeprefix("неизвестно\n")
+                if gap.kind=="tools" and gap.options:
+                    # The usual rendering abbreviates this proof to a list of tools.
+                    full=replace(b.last_answer,gap=None)
+                    details=details.replace(str(b.last_answer),str(full).removeprefix("неизвестно\n"),1)
+                if gap.kind=="aspect":
+                    a,c,patient,role=gap.decision
+                    other=c if a==gap.key else a
+                    details=f"В полном словаре есть пара «{a} / {c}». Для «{gap.target}» её нужно подтвердить."
+                    for edge in b.planner.actions.index.get((other,tuple(patient.split())),()):
+                        if edge.rel==role and edge.origin in (SOURCE,TEXT):
+                            details+=f"\n{edge.head} → {edge.rel} → {edge.tail} ({edge.origin})"
+                            for ref in b.references.get(key(edge),()):
+                                details+="\n"+ref
+                self.why=details
+            return short_question(gap) or b.prompt
+        self.why=out
+        facts=self.session.facts
+        if facts.backend.waiting or facts.clarifying:
+            self.why="Нужно уточнить участника, чтобы проверить факты. "+out
+        answer=b.last_answer
+        if answer and answer.status=="unknown" and answer.chain and out.startswith("неизвестно\n"):
+            # A rephrasing request can have a question but no pending slot.
+            last=answer.chain[-1]
+            if last.endswith("?"):
+                return last.rsplit(". ",1)[-1]
+            if last.startswith(("Уточните ","Задайте ")):
+                return last
+        return out
+
+
 def main():
     store=Personal(database())
     backend=Backend(sys.argv[1],False)
     try:
-        s=Session(backend,store)
+        s=Console(Session(backend,store))
         if sys.stdin.isatty():
             print("Введите факт, вопрос или задачу. /help — помощь, /quit — выход.")
         for line in sys.stdin:

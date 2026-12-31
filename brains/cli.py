@@ -37,6 +37,7 @@ class Session:
         self.reload()
 
     def clear(self):
+        self.last_answer=None
         self.pending=None
         self.review=None
         self.proof=()
@@ -81,6 +82,7 @@ class Session:
             a=self.planner.ask(text)
         finally:
             self.planner.confirmation=None
+        self.last_answer=a  # Keep the unabridged proof for the unified console.
         self.proof=tuple(dict.fromkeys(e for e in a.evidence if e.weight and key(e) in self.existing))
         self.aspect=a.aspect
         self.pending=(text,a.gap) if a.gap else None
