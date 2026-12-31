@@ -49,7 +49,7 @@ class Words:
             owner="кого" if a.subject=="кто" else self.noun(a.subject,"gent")
             body = "у "+owner+(" нет "+self.noun(v,"gent") if a.neg else " есть "+self.noun(v))
         elif a.kind=="m":
-            body = s+" — "+no+v
+            body = s+" — "+no+v.replace("/"," ")
         elif a.kind=="b":
             body = "класс «"+s+"» входит в класс «"+v+"»"
         elif a.kind=="x":

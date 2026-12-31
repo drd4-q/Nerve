@@ -4,6 +4,7 @@ from functools import lru_cache
 import re
 from dialog_time import IncompleteCard, verify_time
 from dialog_nominals import named
+from dialog_assembly import naming
 from morph_actions import comparative, person_name, item_noun
 
 PRONOUN = re.compile(r"(?<!\w)(я|ты|мы|вы|меня|мне|мной|мною|тебя|тебе|тобой|тобою|нас|нам|нами|вас|вам|вами|он[аои]?|его|него|е[её]|не[её]|ему|нему|ей|ней|ею|нею|н[её]м|ним|им|ими|ними|их|них)(?!\w)", re.I)
@@ -133,6 +134,11 @@ class CardGuard:
                     named(self.morph,text)==(a.subject.casefold(),a.value.casefold())):
                 # The copula is represented by membership with reversed roles.
                 text = a.subject+" — "+a.value
+        if text and len(atoms)==1 and atoms[0].kind=="m" and "зовут" in text.lower():
+            a = atoms[0]
+            if (not a.neg and naming(self.morph,text)==(a.subject,a.value)
+                    and text.endswith("?")==lines[0].startswith("? ")):
+                text = a.subject+" — "+a.value
         original = TOKEN.findall(text)
         tokens = [w.lower() for w in original]
         source = [self.form(w)[0] for w in original]
@@ -230,7 +236,7 @@ class CardGuard:
                         break
             if a.place:
                 relation,location = a.place
-                cases = {"на":("loct","loc2"),"в":("loct","loc2"),
+                cases = {"вдоль":("gent",),"на":("loct","loc2"),"в":("loct","loc2"),
                          "за":("ablt",),"под":("ablt",),"над":("ablt",),"перед":("ablt",),
                          "у":("gent",),"около":("gent",),"возле":("gent",)}.get(relation)
                 # Check the lemma and the case on the SAME parse. In "на поляне"
@@ -240,6 +246,9 @@ class CardGuard:
                                    (not cases or p.tag.case in cases) and
                                    p.normal_form.replace("ё","е")==location.lower().replace("ё","е")
                                    for p in self.morph.parse(tokens[i+1]))]
+                if relation=="наречие":
+                    matches=[i for i,w in enumerate(tokens) if w==location and
+                             any(p.is_known and p.tag.POS=="ADVB" for p in self.morph.parse(w))]
                 if text and not matches:
                     problems.append(f"Не совпадает место «{relation} {location}».")
                 for index in matches:
@@ -387,7 +396,13 @@ class CardGuard:
                         break
             # A capital letter after a noun can distinguish two entities.
             label = i and len(word)==1 and original[i].isupper() and forms[i-1][1]=="NOUN"
-            if not label and word not in RELATORS and (pos in ("PREP","CONJ","INTJ")
+            if label:
+                # A letter is an identifier, not an abbreviation to lemmatize.
+                if not any(a.subject.endswith("/"+original[i]) and
+                           self.form(a.subject.split("/")[0])[0]==forms[i-1][0] for a in atoms):
+                    lost.append(original[i])
+                continue
+            if word not in RELATORS and (pos in ("PREP","CONJ","INTJ")
                     or (pos=="PRCL" and word in ("ли","же","ведь","вот"))):
                 continue
             if edited and PRONOUN.fullmatch(word):

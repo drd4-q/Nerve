@@ -8,6 +8,5 @@ Result engine_ask_card(Engine *e,Card q);
 Result engine_ask(Engine *e,const char *question);
 const char *label(int answer);
 void explain_rules(FILE *out,Engine *e,Card q,Result r,bool verbose);
-bool same_description(const char *a,const char *b);
 void explain(FILE *out,const Memory *m,Result r);
 #endif

@@ -29,6 +29,16 @@ def separate(text,morph):
     forms = [morph.parse(w) for w in words]
     sensitive = {"не","ни","нет","без","если","почти","чуть","едва","лишь","только",
                  "или","либо","кроме","самый","самая","самое","самые"}
+    # Only a preverbal "not yet" attached to a past event licenses
+    # plain negation. Keep the adverb on the same negative card.
+    if (words.count("не")==1 and not (sensitive-{"не"}).intersection(words)
+            and re.fullmatch(r"[а-яёА-ЯЁ ]+[.?!]?",text)):
+        i=words.index("не")
+        if (i>0 and words[i-1] in ("ещё","еще") and i+1<len(words)
+                and forms[i+1][0].tag.POS=="VERB" and forms[i+1][0].tag.tense=="past"
+                and sum(row[0].tag.POS=="VERB" for row in forms)==1):
+            m=matches[i-1]
+            return " ".join((text[:m.start()]+text[m.end():]).split()),(m[0],)
     if sensitive.intersection(words) or "," in text or ";" in text:
         return text,()
     if any(p.tag.POS=="INFN" or p.normal_form in ("хотеть","пообещать","обещать")
@@ -38,6 +48,28 @@ def separate(text,morph):
              not (i and forms[i-1][0].tag.POS=="PREP") and
              any(p.is_known and p.tag.POS=="VERB" and "indc" in p.tag for p in row)]
     remove = set()
+    if len(verbs)==1:
+        v=verbs[0]
+        # A possessive determiner belongs to an overt subject. Never
+        # replace a personal pronoun in object position with an owner.
+        if (v==2 and words[0] in ("их","его","её","ее") and
+                any(n.is_known and n.tag.POS=="NOUN" and n.tag.case=="nomn"
+                    and n.tag.animacy=="anim" for n in forms[1])
+                and any(p.tag.POS=="VERB" and "tran" in p.tag for p in forms[v])
+                and any(p.tag.POS=="NOUN" and p.tag.case=="accs"
+                        for row in forms[v+1:] for p in row)):
+            remove.add(0)
+        for i,w in enumerate(words):
+            if w in ("рано","поздно") and any(p.tag.POS=="ADVB" for p in forms[i]):
+                remove.add(i)
+            # A particular numbered object entails the unqualified event.
+            if i==v+1 and i+1<len(words) and any(
+                    a.is_known and a.tag.POS=="ADJF" and "Anum" in a.tag
+                    and a.normal_form not in UNSAFE and a.tag.case=="accs"
+                    and n.tag.POS=="NOUN" and n.tag.case=="accs" and n.is_known
+                    and a.tag.number==n.tag.number and (a.tag.number=="plur" or a.tag.gender==n.tag.gender)
+                    for a in forms[i] for n in forms[i+1]):
+                remove.add(i)
     if len(verbs)==1 and not text.endswith("?"):
         # Retain discourse order and relative time verbatim. They can
         # qualify a positive assertion without yielding a calendar date.

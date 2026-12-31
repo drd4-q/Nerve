@@ -1,4 +1,10 @@
 #include "facts.h"
+/* A past "not yet" denies the event up to the reference point.
+   All other qualified denials stay out of the unrestricted index. */
+static bool restricted_denial(const Card *c) {
+    return c->claim.neg && *c->residual && !same_description(c->residual,"ещё")
+           && !same_description(c->residual,"еще");
+}
 static unsigned bucket(const Atom *a) {
     unsigned h=a->kind;
     const char *parts[]={a->subject,a->action,a->value};
@@ -22,7 +28,7 @@ void facts_build_with_properties(Facts *f,const Memory *m,const Properties *prop
         const Card *c=memory_get(m,i);
         if(c->missing) { f->incomplete=true; continue; }
         /* A qualified denial cannot disprove the unqualified predicate. */
-        if(c->source==AND_PART || (c->claim.neg && *c->residual)) continue;
+        if(c->source==AND_PART || restricted_denial(c)) continue;
         if(c->source==RUMOR || c->source==REPORT) {
             unsigned b=bucket(&c->claim);
             f->next[i]=f->ignored[b];
@@ -62,7 +68,7 @@ bool facts_in_scope(const Facts *f,const Memory *m,Id id,FactScope scope) {
 }
 bool facts_active(const Facts *f,const Memory *m,Id id,int time) {
     const Card *c=memory_get(m,id);
-    if(!c || c->missing || (c->claim.neg && *c->residual) || c->source!=FACT || c->time>time) return false;
+    if(!c || c->missing || restricted_denial(c) || c->source!=FACT || c->time>time) return false;
     if(c->time<0 || c->time==time) return true;
     if(!f->stable[id]) return false;
     /* A later assignment replaces the old value even when its hash differs.

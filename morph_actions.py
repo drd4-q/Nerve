@@ -58,9 +58,11 @@ class PredicateKeys:
         if len(tail)==1 and kind=="p":
             copula = next((p for p in self.morph.parse(head) if p.tag.POS=="VERB"
                            and p.normal_form=="быть"),None)
-            if copula and self.base(tail[0]).startswith("pass/"):
-                return ("fut/" if copula.tag.tense=="futr" else "")+self.base(tail[0])
-        if head in ("cmp","pass","fut","when","upon"):
+            if copula:
+                # Undated past states are distinct from present states.
+                tense = {"past":"past/", "futr":"fut/"}.get(copula.tag.tense,"")
+                return tense+self.base(tail[0])
+        if head in ("cmp","pass","past","fut","when","upon"):
             return token
         if kind=="p" and not tail:
             # With a subject but no object prefer "стоять" over the
@@ -110,6 +112,7 @@ class PredicateKeys:
         i = 1
         while i<len(parts) and (parts[i].startswith(("@","%","^","R:")) or parts[i] in ("U","if","где","когда","куда","откуда","на-ком","на-чём")):
             i += 1
+        start = 1
         premise = parts[1:2]==["if"]
         while i+2<len(parts):
             if parts[i].startswith("@"):
@@ -127,6 +130,11 @@ class PredicateKeys:
             if kind in ("p","r","s") and not numeric:
                 token = parts[i+2]
                 key = self.action(token,kind)
+                if key.startswith("past/pass/") and any(
+                        w.startswith("@") or w=="когда" for w in parts[start:i]):
+                    # A dated result still matches the active occurrence at
+                    # the same time, including a request for its date.
+                    key = key.removeprefix("past/")
                 if premise and key.startswith("fut/"):
                     # Only an affirmative, unqualified perfective event is
                     # satisfied by its completed counterpart. A future fact
@@ -145,4 +153,5 @@ class PredicateKeys:
             if parts[i]==">":
                 premise = False
             i += 1
+            start = i
         return " ".join(parts)

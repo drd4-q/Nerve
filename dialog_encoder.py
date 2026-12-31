@@ -11,6 +11,7 @@ from pathlib import Path
 import dialog_time as timing
 import dialog_open
 import dialog_nominals
+import dialog_assembly
 import dialog_document
 import dialog_events
 import dialog_fields
@@ -40,7 +41,7 @@ class TooManyCards(ValueError):
 
 
 # Lexical classes for complements whose case alone is insufficient.
-PLACE_CASES = {"в":("loct","loc2","accs"), "на":("loct","loc2","accs"),
+PLACE_CASES = {"вдоль":("gent",), "в":("loct","loc2","accs"), "на":("loct","loc2","accs"),
                "под":("ablt","accs"), "над":("ablt",), "перед":("ablt",),
                "за":("ablt",), "у":("gent",), "около":("gent",), "возле":("gent",)}
 TIME_UNITS = set(("секунда минута час день неделя месяц год утро вечер ночь полдень полночь "
@@ -588,7 +589,7 @@ class Encoder:
         if residual:
             draft = self.draft(core,previous)
             if (len(draft.lines)!=1 or draft.joint or draft.residual or not re.fullmatch(
-                    r"[+?] (?:[@%^]\S+ |где |когда |куда |откуда |на-ком |на-чём )*[prh] .+",draft.lines[0])):
+                    r"[+?] (?:[@%^]\S+ |где |когда |куда |откуда |на-ком |на-чём )*!?[prh] .+",draft.lines[0])):
                 raise IncompleteCard("Неясно, к какому факту относится описание.")
             draft.text,draft.residual = text,residual
             return draft
@@ -598,6 +599,9 @@ class Encoder:
         pair = dialog_events.gerund(self,text,Reading([],actors=["_"]))
         if pair:
             return Draft(text,previous,pair,main_event=0)
+        enriched = dialog_assembly.event(self,text)
+        if enriched:
+            return Draft(text,previous,[enriched])
         opened = dialog_open.parse(self,text)
         if opened:
             return Draft(text,previous if PRONOUN.search(text) else "",opened)
@@ -605,6 +609,10 @@ class Encoder:
         if relations:
             relations.previous = previous if PRONOUN.search(text) else ""
             return relations
+        if re.fullmatch(r"[а-яёА-ЯЁ ]+[.!?]?",text):
+            state = dialog_assembly.state(self,text.rstrip(".!?").casefold().split(),text.endswith("?"))
+            if state:
+                return Draft(text,previous,[state])
         return self.pointer(text,previous)
 
     def pointer(self, text, previous):
@@ -672,6 +680,11 @@ def unpack(parts):
                 card["time"] = 60*h+m
     if len(parts)>21 and parts[21]:
         card["residual"] = parts[21].split(",")
+    if len(parts)>=26:
+        for i,key in ((22,"claim"),(24,"premise")):
+            for offset,role in enumerate(("subject","value")):
+                if parts[i+offset]=="1":
+                    card[key][role+"_number"]="plur"
     return int(parts[0]),card
 
 
@@ -752,7 +765,7 @@ class Backend:
             return re.sub(r"\S+",lambda m: next(words[m[0]],m[0]) if m[0] in words else m[0],message)
         return message
 
-    def send(self, line, residual=()):
+    def send(self, line, residual=(), *, names_only=False):
         # Preview keeps the wording. The wire carries canonical predicates,
         # including for directly typed cards in the encoder interface.
         original = line
@@ -831,7 +844,7 @@ class Backend:
                 support[idx] = path
             elif s.startswith("\x1fanswers\t"):
                 used = []
-                output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar,self.utterances,used))
+                output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar,self.utterances,used,names_only=names_only))
                 self.proof = [i for idx in used for i in support.get(idx,[idx])]
             elif s.startswith("\x1fproof"):
                 self.proof = [int(i) for i in s.split()[1:]]
@@ -1011,12 +1024,16 @@ class Draft:
             if self.residual:
                 core,rest = dialog_modifiers.separate(self.text,self.guard.morph)
                 if (rest!=self.residual or len(lines)!=1 or not re.fullmatch(
-                        r"[+?] (?:[@%^]\S+ |где |когда |куда |откуда |на-ком |на-чём )*[prh] .+",lines[0]) or
+                        r"[+?] (?:[@%^]\S+ |где |когда |куда |откуда |на-ком |на-чём )*!?[prh] .+",lines[0]) or
                         len((lines[0]+",".join(rest)).encode())>2040):
                     raise IncompleteCard("Не удалось сохранить описание.")
+                if "не" in core.casefold().split() and (
+                        len(rest)!=1 or rest[0].casefold() not in ("ещё","еще") or
+                        not re.search(r" ![pr] ",lines[0])):
+                    raise IncompleteCard("Потеряно отрицание при уточнении.")
             self.guard.check(core,lines,edited=edited,replacements=replacements)
         if not edited:
-            missing = set(PRONOUN.findall(self.text.lower())) - set(PRONOUN.findall(" ".join(lines).lower()))
+            missing = set(PRONOUN.findall(self.text.lower())) - set(PRONOUN.findall(" ".join([*lines,*self.residual]).lower()))
             if missing:
                 raise IncompleteCard("Потеряно местоимение «" + "», «".join(sorted(missing)) + "».")
         if not self.guard:
@@ -1294,7 +1311,9 @@ class Session:
         messages = []
         d.applied = []
         for cmd,rest in zip(commands,d.descriptions(),strict=True):
-            out, records = self.backend.send(cmd,rest)
+            names_only = (cmd.startswith("? m кто ") and
+                          bool(dialog_assembly.naming(self.backend.keys.morph,d.text)))
+            out, records = self.backend.send(cmd,rest,names_only=names_only)
             if cmd.startswith("?") and not d.editing:
                 out = self.backend.answer_text(out,cmd)
                 if self.backend.full and d.residual and out.startswith("неизвестно\n") and not self.backend.problem:
@@ -1699,7 +1718,7 @@ class Session:
                 print("Не удалось загрузить локальный encoder.",error)
                 return
         try:
-            nominal = dialog_nominals.parse(self.encoder,line)
+            nominal = dialog_assembly.nominal(self.encoder,line) or dialog_nominals.parse(self.encoder,line)
             self.draft = (Draft(line,self.previous,[nominal]) if nominal
                           else self.encoder.draft(line,self.previous))
             if self.guard is None:

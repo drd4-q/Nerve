@@ -31,6 +31,9 @@ typedef struct {
     Kind kind;
     char subject[WORD], action[WORD], value[WORD];
     bool neg;
+    /* Number belongs to this mention, including inside conditions.
+       Keep canonical item identity independent of surface inflection. */
+    unsigned char plural_subject, plural_value;
     Moment when;
 } Atom;
 typedef struct { char role[WORD], object[WORD]; } Participant;
@@ -52,6 +55,7 @@ typedef struct {
     Participant participant;
     char residual[3*WORD]; /* Descriptive words, not independent predicates. */
 } Card;
+bool same_description(const char *a,const char *b);
 static inline bool same_context(const Card *a,const Card *b) {
     return same_place(&a->place,&b->place) && same_participant(&a->participant,&b->participant);
 }

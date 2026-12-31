@@ -87,6 +87,11 @@ static bool field(Turn *t,unsigned k,char *s) {
     if(t->hole[k]) { *slot(t,k)=0; return true; }
     return word(slot(t,k),s);
 }
+static void keep_number(Turn *t) {
+    Tag s=t->tags[SUBJECT],v=t->tags[VALUE];
+    t->card.claim.plural_subject=s.plural || s.gender==gender("мн");
+    t->card.claim.plural_value=v.plural || v.gender==gender("мн");
+}
 static bool number(const char *s,long lo,long hi,long *v) {
     char *end;
     *v=strtol(s,&end,10);
@@ -191,6 +196,7 @@ static bool parse_turn(Turn *t,char **w,int n) {
     }
     if(a->kind==RELATION && (!strcmp(w[i],"_") || !word(a->action,w[i++])))return false;
     if(!field(t,VALUE,w[i]))return false;
+    keep_number(t);
     /* The object is asked for. Only events and possession have one. */
     if(t->ask && (!strcmp(a->value,"что") || !strcmp(a->value,"кого"))) {
         if(t->target || (a->kind!=RELATION && a->kind!=HAS))return false;
@@ -325,8 +331,10 @@ static void record(Dialog *d,Id id,const Card *c) {
     char when[64],premise[64];
     moment_write(when,c->claim.when);
     moment_write(premise,c->premise.when);
-    fprintf(d->out,"\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",c->place.relation,c->place.object,
-            when,premise,c->participant.role,c->participant.object,c->residual);
+    fprintf(d->out,"\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\n",
+            c->place.relation,c->place.object,when,premise,c->participant.role,
+            c->participant.object,c->residual,c->claim.plural_subject,c->claim.plural_value,
+            c->premise.plural_subject,c->premise.plural_value);
 }
 /* Project a field of a proven occurrence. Never join time and place
    across two events. Missing qualifiers in an open question are filters
@@ -387,7 +395,12 @@ static void open_answer(Dialog *d,const Turn *t) {
         const Card *c=memory_get(m,id);
         const Atom *a=&c->claim;
         if((c->source!=FACT && c->source!=CONDITION) || c->missing)continue;
-        if((*q->residual || a->neg) && !same_description(c->residual,q->residual))continue;
+        if((*q->residual || a->neg) && !same_description(c->residual,q->residual)) {
+            /* An appositive may precede a requested adverb. Prove the
+               complete description below, never a partial denial. */
+            const char *tail=strrchr(c->residual,',');
+            if(a->neg || !tail || !same_description(tail+1,q->residual))continue;
+        }
         bool passive=(t->target==WHEN || t->target==WHERE) && c->source==FACT &&
                      passive_match(goal,a);
         char *answer=values[count];
@@ -432,7 +445,7 @@ static void open_answer(Dialog *d,const Turn *t) {
         while(i<count && strcmp(answer,values[i]))i++;
         if(i<count)continue;
         Card bound={.claim=*a,.place=c->place,.participant=c->participant,.time=-1};
-        if(*q->residual)strcpy(bound.residual,q->residual);
+        if(*q->residual)strcpy(bound.residual,c->residual);
         Result r=engine_ask_card(d->e,bound);
         if(r.answer!=1 || r.limited)continue;
         if(*c->participant.role && !a->neg) {
@@ -472,8 +485,9 @@ static void open_answer(Dialog *d,const Turn *t) {
     }
     for(unsigned i=0;i<count;i++) {
         if(d->wire) {
-            const Tag *tag=&d->tags[ids[i]-1][t->target==WHO?SUBJECT:VALUE];
-            bool plural=(t->target==WHAT || (t->target==WHO && !strcmp(goal->subject,"что"))) && (tag->plural || tag->gender==gender("мн"));
+            const Atom *witness=&memory_get(m,ids[i])->claim;
+            bool plural=(t->target==WHAT && witness->plural_value) ||
+                        (t->target==WHO && !strcmp(goal->subject,"что") && witness->plural_subject);
             fprintf(d->out,"%u\t%s%s%s",ids[i],values[i],plural?":мн":"",i+1<count?"\t":"");
         }
         else fprintf(d->out,"%s%s",i?", ":"",values[i]);
@@ -560,6 +574,7 @@ static bool dated_result(Dialog *d,const Turn *t,Result r) {
 }
 
 static void finish(Dialog *d,Turn t,Id edit) {
+    keep_number(&t);
     Memory *m=&d->e->mem;
     if(t.card.claim.kind==SAID) {
         word(t.card.speaker,t.card.claim.subject);

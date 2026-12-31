@@ -32,6 +32,10 @@ def direct_reply(text, morph):
                      for p in (morph.parse(w)[0] for w in rest))
         held = len(rest)==3 and rest[0]=="у" and rest[2]=="есть"
         return None if finite or held else UNSUPPORTED
+    if words[:2]==["как","зовут"] and text.endswith("?"):
+        from dialog_assembly import naming
+        if naming(morph,text):
+            return None
     # Unsupported question types and requests are not assertions.
     if words[0] in {"как","что","зачем","почему","отчего","сколько"}:
         return UNSUPPORTED

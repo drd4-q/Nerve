@@ -64,6 +64,53 @@ static bool disputed(const Memory *m,const Facts *f,Id id,FactScope scope) {
     return false;
 }
 
+/* A personal description can refer to a named individual only if a
+   single explicit, unqualified identification survives in memory. */
+static bool personal_role(const char *name) {
+    const char *possessives[]={"мой/","моя/","моё/","мое/","твой/","твоя/","твоё/","твое/",
+                               "наш/","наша/","наше/","ваш/","ваша/","ваше/"};
+    for(size_t i=0;i<sizeof possessives/sizeof *possessives;i++)
+        if(!strncmp(name,possessives[i],strlen(possessives[i])))return true;
+    return false;
+}
+static bool identity(const Card *c) {
+    return c->source==FACT && !c->missing && c->claim.kind==MEMBER &&
+           !dated(c->claim.when) && c->time<0 && !*c->place.relation &&
+           !*c->participant.role && !*c->residual && personal_role(c->claim.value);
+}
+static Path by_description(const Memory *m,const Facts *f,Atom goal,FactScope scope) {
+    Path none={0};
+    if(goal.neg || (goal.kind!=MEMBER && goal.kind!=PROPERTY && goal.kind!=RELATION) ||
+       (goal.kind==MEMBER && personal_role(goal.value)))return none;
+    for(Id i=1;i<=m->count;i++) {
+        const Card *link=memory_get(m,i);
+        const Atom *a=&link->claim;
+        if(!identity(link) || a->neg || strchr(a->subject,'/'))continue;
+        const char *other=!strcmp(goal.subject,a->value)?a->subject:
+                          !strcmp(goal.subject,a->subject)?a->value:NULL;
+        if(!other)continue;
+        bool unique=true;
+        for(Id k=1;k<=m->count;k++) {
+            const Card *c=memory_get(m,k);
+            if(identity(c) && !strcmp(c->claim.value,a->value) &&
+               (c->claim.neg || strcmp(c->claim.subject,a->subject))) {
+                unique=false;
+                break;
+            }
+        }
+        if(!unique)continue;
+        Atom alt=goal;
+        strcpy(alt.subject,other);
+        for(Id j=facts_first(f,&alt);j;j=f->next[j]) {
+            const Card *fact=memory_get(m,j);
+            if(j!=i && same_atom(fact->claim,alt) && facts_in_scope(f,m,j,scope)
+               && !disputed(m,f,j,scope))
+                return (Path){.n=2,.ids={i,j}};
+        }
+    }
+    return none;
+}
+
 static bool functional_conflict(const Memory *m,const Facts *f,const Atom *goal,FactScope scope) {
     if(goal->kind!=RELATION) return false;
     for(Id i=1;i<=m->count;i++) {
@@ -323,6 +370,7 @@ static Path reason_at(const Memory *m,const Facts *f,Card q,Search *search,
                 path=(Path){.n=1,.ids={j}};
                 break;
             }
+            if(!path.n)path=by_description(m,f,cur.goal,scope);
             if(!path.n)path=projection(m,f,cur.goal,scope);
             if(!path.n)path=clock_order(m,f,&cur.goal,scope);
             if(!path.n && (cur.goal.kind==RELATION ||

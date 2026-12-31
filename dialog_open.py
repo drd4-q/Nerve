@@ -3,6 +3,7 @@ import re
 
 import dialog_time as timing
 import dialog_events
+from dialog_assembly import group
 from dialog_time import IncompleteCard
 
 PREFIX = {"где","когда","куда","откуда","на-ком","на-чём"}
@@ -10,7 +11,7 @@ ROLES = {"на кого":"на/acc", "на что":"на/acc", "кому":"datv"
 TARGETS = PREFIX | {"кто","что","кого"} | {"^"+role+":"+q.split()[-1] for q,role in ROLES.items()}
 # The user's "я" is "ты" when nerve answers, and the other way round.
 SPEAKER = {"я":"ты","ты":"я","мы":"вы","вы":"мы","меня":"тебя","тебя":"меня"}
-CASES = {"у":"gent","в":"loct","на":"loct","за":"ablt","под":"ablt","перед":"ablt",
+CASES = {"вдоль":"gent","у":"gent","в":"loct","на":"loct","за":"ablt","под":"ablt","перед":"ablt",
          "над":"ablt","возле":"gent","около":"gent"}
 
 
@@ -71,6 +72,11 @@ def parse(encoder, text):
                 (not encoder.noun_list(words[1:2],"nomn") or
                  dialog_events.form(encoder.morph,words[2],"NOUN","Name","nomn"))):
             words = [words[2],words[0],words[1]]
+        # In a role question, preserve the full possessor/subject just
+        # as in a statement. Never use a bare noun to answer it.
+        subject = group(encoder.morph,words[:2]) if len(words)>2 else None
+        if subject:
+            words=[subject[1]]+words[2:]
         reading = encoder.clause(words,True)
         if not reading or reading.joint or len(reading.lines)!=1:
             raise IncompleteCard("Уточните действие и участников.")
@@ -79,6 +85,11 @@ def parse(encoder, text):
         if (any(f.startswith("^") for f in fields) or fields[k].lstrip("!") not in ("p","r")
                 or not dialog_events.form(encoder.morph,fields[k+2],"VERB","indc")):
             raise IncompleteCard("Уточните, об участнике какого действия идёт речь.")
+        if subject:
+            full,head = subject
+            if fields[k+1].split(":")[0].casefold()!=head:
+                raise IncompleteCard("Уточните составное имя участника.")
+            fields[k+1]=full+fields[k+1][len(head):]
         fields.insert(k,"^"+role+":"+marker.split()[-1])
         return [" ".join(fields)]
     if not text.endswith(".") and (text.endswith("?") or
@@ -137,6 +148,8 @@ def parse(encoder, text):
 
 def place(raw, morph, source=""):
     prep, noun = raw.split(":",1)
+    if prep=="наречие":
+        return noun
     prep,_,role = prep.partition("/")
     case = {"acc":"accs","gent":"gent","datv":"datv"}.get(role,CASES.get(prep))
     if case and source:
@@ -215,10 +228,13 @@ def date_words(text,morph):
     return result
 
 
-def render(line,morph,calendar,utterances=None,used=None):
+def render(line,morph,calendar,utterances=None,used=None,*,names_only=False):
     _,target,*items = line.rstrip("\n").split("\t")
     answers = []
     for idx,value in zip(items[::2],items[1::2],strict=True):
+        if names_only and (target!="кто" or not value.istitle() or
+                           not dialog_events.form(morph,value,"NOUN","Name","nomn")):
+            continue
         before=len(answers)
         if target=="у-кого":
             pronoun={"я":"тебя","ты":"меня","мы":"вас","вы":"нас"}.get(value)
@@ -276,7 +292,14 @@ def render(line,morph,calendar,utterances=None,used=None):
         elif target=="когда":
             answers.append(moment(value,calendar.get(int(idx),{})))
         else:
-            answers.append(" и ".join(SPEAKER.get(v,v) for v in value.split("+")))
+            head,_,dependent=value.partition("/")
+            if (target=="кто" and len(items)==2 and dependent and
+                    dialog_events.form(morph,head,"NOUN","anim","nomn") and
+                    dialog_events.form(morph,dependent,"NOUN","Name","gent")):
+                # One animate role suffices in a short answer. The possessor
+                # stays in the key, proof and source sentence.
+                value=head
+            answers.append(" и ".join(SPEAKER.get(v,v).replace("/"," ") for v in value.split("+")))
         if used is not None and len(answers)>before:
             used.append(int(idx))
     return (", ".join(dict.fromkeys(answers)) or "неизвестно")+"\n"
