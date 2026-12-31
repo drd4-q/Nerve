@@ -6,7 +6,7 @@ from math import prod
 import re
 import pymorphy3
 from cases import Cases, STATIVE
-from actions import Actions
+from actions import Actions, explain
 from graph import AT, SUITS, LOC, CAN, NEED, MOVE, IS, World, edges, routes
 import travel
 import tools
@@ -33,8 +33,17 @@ class Answer:
     evidence: tuple = ()
     assumption: str = ""
     gap: Gap | None = None
+    aspect: tuple | None = None
+
+    def with_match(self,matches):
+        pair=next((matches[e] for e in self.evidence if matches.get(e)),None)
+        return replace(self,aspect=pair) if pair else self
 
     def __str__(self):
+        answer=self.render()
+        return answer+"\n"+explain(self.aspect) if self.aspect else answer
+
+    def render(self):
         label = "Предположение — " if self.status=="guess" else ""
         if self.gap and self.gap.kind=="tools" and self.gap.options:
             return ("Предположение — подходят "+", ".join(self.gap.options)+".\n"+
@@ -189,12 +198,13 @@ class Planner:
         forms=self.prepositions.get((e.head,e.rel,e.tail),set())
         return next(iter(forms)) if len(forms)==1 else self.lang.place(e.tail)
 
-    def grounded(self,goal,names,tokens,include_place=True):
-        relations={SUITS,NEED,CAN}
-        if include_place:
+    def grounded(self,goal,names,tokens,role=None):
+        relations={AT} if role==AT else {SUITS,NEED,CAN}
+        if role is None:
             relations.add(AT)
+        matches=self.actions.matches(goal,relations)
         candidates={}
-        for edge in self.actions.find(goal,relations):
+        for edge in matches:
             item=edge.tail if edge.rel==AT else edge.head
             if self.world.isa(item,"живое существо"):
                 continue
@@ -208,7 +218,7 @@ class Planner:
         verb=goal.split()[0]
         req=self.world.inc.get((verb,NEED),())
         for name in names:
-            if name in candidates:
+            if role==AT or name in candidates:
                 continue
             path=self.path(name,CAN,verb)
             if not path and len(req)==1 and req[0].head!=HERE:
@@ -217,7 +227,8 @@ class Planner:
                     path=(req[0],)+skill
             if path:
                 candidates[name]=path
-        return tools.choose(self,goal,None,[],tokens,len(tokens),direct=candidates,names=names)
+        result=tools.choose(self,goal,None,[],tokens,len(tokens),direct=candidates,names=names)
+        return result.with_match(matches)
 
     def specific(self,tokens):
         match=self.cases.specific_question(tokens)
@@ -225,14 +236,16 @@ class Planner:
             return None
         relation,goal=match
         if relation==CAN:
-            direct=self.grounded(goal,[],tokens,include_place=False)
+            direct=self.grounded(goal,[],tokens,role=CAN)
             if direct:
                 return direct
             if self.world.inc.get((goal,CAN)):
                 return tools.choose(self,goal,None,[tokens],tokens,len(tokens))
             return None
+        matches={}
         if relation==AT:
-            found=tuple(e for e in self.actions.find(goal,{AT}) if e.tail not in self.memory.broken)
+            matches=self.actions.matches(goal,{AT})
+            found=tuple(e for e in matches if e.tail not in self.memory.broken)
             if not found:
                 return unknown(f"Не знаю, где выполняют действие «{goal}».")
             out=[self.place_of(e) for e in found]
@@ -242,7 +255,7 @@ class Planner:
                 return unknown(f"Не знаю требований для «{goal}».")
             out=[e.head for e in found]
         return Answer(", ".join(out),"guess",(f"из текста о «{goal}»",", ".join(out)),found,
-                      "в вашей ситуации применимо описание из текста.")
+                      "в вашей ситуации применимо описание из текста.").with_match(matches)
 
     def lookup(self, tokens):
         words=[self.lang.word(t) for t in tokens]
@@ -339,9 +352,9 @@ class Planner:
         tokens=WORDS.findall(body)
         if set(WORDS.findall(travel.EXCLUDE.sub("",body))) & {"не","нет","нельзя","если","без","кроме"}:
             return unknown("Как учесть это ограничение?")
-        target,names=self.actions.request(rest+[parts[-1]])
+        target,names,role=self.actions.request(rest+[parts[-1]])
         if target:
-            direct=self.grounded(target,names,tokens)
+            direct=self.grounded(target,names,tokens,role)
             if direct:
                 return direct
         allowed={e.tail for e in self.world.edges if e.rel==NEED and e.tail.split()[0] not in self.actions.nouns}
@@ -388,6 +401,7 @@ class Planner:
             if (edge.head,edge.rel,edge.tail) in self.blocked:
                 continue
             probe=Planner(World(self.world.edges+(edge,)),self.lang)
+            probe.actions.disabled=self.actions.disabled
             probe.memory=deepcopy(self.memory)
             guess=probe.solve(text)
             if guess.status!="guess":

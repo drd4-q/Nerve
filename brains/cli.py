@@ -3,6 +3,7 @@ from dataclasses import replace
 import re
 import sqlite3
 import sys
+from actions import explain
 from cases import TOKEN
 from graph import SUITS, World, edges, routes, IS, LOC, AT
 from plan import Planner, Memory, Language, WORDS
@@ -39,6 +40,7 @@ class Session:
         self.pending=None
         self.review=None
         self.proof=()
+        self.aspect=None
         self.correction=False
         self.comparison=None
         self.prompt=""
@@ -65,6 +67,7 @@ class Session:
         self.planner=Planner(World(active),Language(vocab),self.fallback)
         self.planner.blocked=self.existing.difference(key(e) for e in active)
         self.planner.memory=self.memory
+        self.planner.actions.disabled=self.store.disabled_aspects()
         for _,head,rel,tail,_,_,sentence,_ in self.store.citations():
             if rel in (LOC,AT):
                 loc=self.planner.cases.location(TOKEN.findall(sentence.casefold()))
@@ -78,6 +81,7 @@ class Session:
         finally:
             self.planner.confirmation=None
         self.proof=tuple(dict.fromkeys(e for e in a.evidence if e.weight and key(e) in self.existing))
+        self.aspect=a.aspect
         self.pending=(text,a.gap) if a.gap else None
         self.prompt=""
         if a.gap:
@@ -105,9 +109,10 @@ class Session:
         return self.prompt
 
     def pick_prompt(self):
-        return ("Какая связь неверна? Только она потеряет вес.\n"+
-                "\n".join(f"{i}. {natural(e)} ({e.weight:g})" for i,e in enumerate(self.proof,1))+
-                "\nНапример, «1». /cancel — ничего не менять.")
+        lines=[f"{i}. {natural(e)} ({e.weight:g})" for i,e in enumerate(self.proof,1)]
+        if self.aspect:
+            lines.append(f"{len(lines)+1}. {explain(self.aspect)} — отключить только пару, сохранить вес факта")
+        return "Какая связь неверна?\n"+"\n".join(lines)+"\nНапример, «1». /cancel — ничего не менять."
 
     def rate(self,proof,positive):
         rows=self.store.feedback(proof,positive)
@@ -150,6 +155,8 @@ class Session:
         items=[f"№{i} {describe(e)}"+(" — неверный класс, не используется" if i in self.invalid else "")
                for i,e in self.user]
         items.extend(describe(e) for e in self.adjusted if key(e) in changed)
+        items.extend(f"Отключена видовая пара — {a} = {b}"
+                     for a,b in sorted(self.planner.actions.disabled))
         for triple,refs in self.references.items():
             items.append(" → ".join(triple)+"\n  "+"\n  ".join(refs))
         return "\n".join(items) or "Пользовательских связей нет."
@@ -254,11 +261,17 @@ class Session:
             return self.confirm(reply)
         if self.correction:
             n=reply.lstrip("№")
+            if self.aspect and n==str(len(self.proof)+1):
+                a,b=self.aspect
+                self.store.disable_aspect(self.aspect)
+                self.clear()
+                self.reload()
+                return f"Отключена только пара {a} = {b}. Вес факта сохранён."
             if not n.isdecimal() or len(n)>6 or not 1<=int(n)<=len(self.proof):
                 return self.pick_prompt()
             return self.rate([self.proof[int(n)-1]],False)
         if text in ("/yes","/no"):
-            if not self.proof:
+            if not self.proof and not (self.aspect and text=="/no"):
                 return "Нет цепочки для оценки. "+self.repeat()
             if text=="/yes":
                 return self.rate(self.proof,True)

@@ -44,6 +44,16 @@ class Personal:
             self.db.execute("""CREATE TABLE IF NOT EXISTS history(
               seq INTEGER PRIMARY KEY, batch INTEGER, citation INTEGER)""")
 
+            self.db.execute("""CREATE TABLE IF NOT EXISTS disabled_aspects(
+              impf TEXT NOT NULL, perf TEXT NOT NULL, PRIMARY KEY(impf,perf))""")
+
+    def disabled_aspects(self):
+        return frozenset(self.db.execute("SELECT impf,perf FROM disabled_aspects"))
+
+    def disable_aspect(self,pair):
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO disabled_aspects VALUES(?,?)",pair)
+
     def citations(self):
         return self.db.execute("SELECT id,head,rel,tail,file,number,sentence,created FROM citations ORDER BY id").fetchall()
 

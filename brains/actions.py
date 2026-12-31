@@ -1,5 +1,6 @@
 """Look up whole actions without changing stored edges or trained relation IDs."""
 from collections import defaultdict
+from types import MappingProxyType
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -28,10 +29,37 @@ def lexicon():
         verbs[a]=verbs[b]=nouns[n]=a
     return verbs,nouns
 
+def load_partners(rows,reviewed):
+    """One lookup in either direction, never a transitive equivalence class."""
+    lookup={}
+    for v,a in reviewed.items():
+        if v!=a:
+            lookup[a]=lookup[v]=((a,v),None)
+    for line in rows:
+        if not line or line.startswith("#"):
+            continue
+        a,b,transitivity=line.split("\t")
+        if (a==b or a in lookup or b in lookup or transitivity not in ("tran","intr")
+                or not all(re.fullmatch("[а-яё]+",w) for w in (a,b))):
+            raise ValueError("Некорректная или неоднозначная видовая пара — "+line)
+        lookup[a]=lookup[b]=((a,b),transitivity)
+    return MappingProxyType(lookup)
+
+@lru_cache(maxsize=1)
+def partners():
+    rows=Path(__file__).with_name("aspects-strict.tsv").read_text(encoding="utf8").splitlines()
+    return load_partners(rows,lexicon()[0])
+
+def explain(pair):
+    a,b=pair
+    return f"считаю, что {a} = {b} (из словаря)"
+
 class Actions:
     def __init__(self,cases,world):
         self.cases=cases
         self.verbs,self.nouns=lexicon()
+        self.partners=partners()
+        self.disabled=frozenset()
         self.index=defaultdict(list)
         for e in world.edges:
             if e.rel not in (AT,NEED,CAN,SUITS):
@@ -42,12 +70,17 @@ class Actions:
                 continue
             if e.rel==CAN and not e.origin:
                 continue
-            self.index[self.key(label)].append(e)
+            self.index[self.arguments(label)].append(e)
 
     def key(self,label):
+        """Canonical key for the reviewed lexicon only."""
+        verb,obj=self.arguments(label)
+        return self.verbs.get(verb,verb),obj
+
+    def arguments(self,label):
         head,*words=label.split()
         nominal=head in self.nouns
-        verb=self.nouns.get(head,self.verbs.get(head,head))
+        verb=self.nouns.get(head,head)
         # Keep the whole patient. Only change the case of a unique reading
         # (кипячение холодной воды -> кипятить холодную воду).
         if nominal and words:
@@ -82,19 +115,44 @@ class Actions:
                 forms.add(tuple(converted+words[i+1:]))
         return next(iter(forms)) if len(forms)==1 else None
 
+    def matches(self,goal,relations):
+        """Map original evidence to the optional pair needed to justify it."""
+        verb,obj=self.arguments(goal)
+        direct={e:None for e in self.index.get((verb,obj),()) if e.rel in relations}
+        if verb not in self.partners:
+            return direct
+        pair,valency=self.partners[verb]
+        if pair in self.disabled:
+            return direct
+        # An omitted patient for a transitive verb is not a match. An
+        # intransitive verb must have no direct patient on either side.
+        if valency=="tran" and (not obj or not self.cases.phrase(list(obj),"accs",True)):
+            return direct
+        if valency=="intr" and obj:
+            return direct
+        partner=pair[1] if verb==pair[0] else pair[0]
+        # Prefer exact evidence for the same item and role. A pair must
+        # never appear in feedback just because it was considered.
+        exact={(e.rel,e.tail if e.rel==AT else e.head) for e in direct}
+        for e in self.index.get((partner,obj),()):
+            if e.rel in relations and (e.rel,e.tail if e.rel==AT else e.head) not in exact:
+                direct[e]=pair
+        return direct
+
     def find(self,goal,relations):
-        return tuple(e for e in self.index.get(self.key(goal),()) if e.rel in relations)
+        """Return just the matching edges for callers that do not render a proof."""
+        return tuple(self.matches(goal,relations))
 
     def request(self,parts):
         """Isolate one goal and the alternatives, preserving the object boundary."""
         if len(parts)>2:
-            return None,[]
+            return None,[],None
         task=parts[0].casefold()
         choices=parts[-1].casefold() if len(parts)==2 else ""
         if not choices and re.search(r"\b(?:или|либо)\b",task):
             chunks=re.split(r"[,—–:]| - ",task)
             if len(chunks)!=2:
-                return None,[]
+                return None,[],None
             task,choices=chunks
         if not choices:
             # A question may follow a declaration on the same line.
@@ -103,27 +161,36 @@ class Actions:
                 task,choices=pieces
         options=re.split(r"\b(?:или|либо)\b",choices)
         names=[]
+        roles=set()
         if len(options)>1:
             for item in options:
                 words=item.strip().split()
                 if words[:1] in (["в"],["на"],["во"]):
+                    roles.add(AT)
                     name=self.cases.phrase(words[1:],"loct")
                 else:
-                    name=next((s for c in ("nomn","ablt","accs") if (s:=self.cases.phrase(words,c))),None)
+                    name=self.cases.phrase(words,"nomn") or self.cases.phrase(words,"accs")
+                    if not name:
+                        roles.add(CAN)
+                        name=self.cases.phrase(words,"ablt")
                 if not name:
-                    return None,[]
+                    return None,[],None
                 names.append(name)
         elif choices and not re.fullmatch(
                 r"(?:что (?:мне |нам )?(?:лучше )?(?:взять|использовать|выбрать)|чем(?: мне| нам)?(?: лучше)?(?: это сделать)?)",choices):
-            return None,[]
+            return None,[],None
         words=task.strip().split()
         goals=[(i,p) for i,t in enumerate(words) for p in self.cases.parse(t) if p.is_known and p.tag.POS=="INFN"]
         if len(goals)!=1:
-            return None,[]
+            return None,[],None
         i,v=goals[0]
         if set(words[:i])-{"хочу","мне","я","нам","мы","хотим","надо","нужно","чем","можно","лучше","как","необходимо"}:
-            return None,[]
+            return None,[],None
         obj=words[i+1:]
         if obj and (v.tag.transitivity!="tran" or not self.cases.phrase(obj,"accs",True)):
-            return None,[]
-        return " ".join([v.normal_form]+obj),tuple(names)
+            return None,[],None
+        if "чем" in words or "чем" in choices.split():
+            roles.add(CAN)
+        if len(roles)>1:
+            return None,[],None
+        return " ".join([v.normal_form]+obj),tuple(names),next(iter(roles),None)
