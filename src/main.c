@@ -83,7 +83,7 @@ invalid:
 
 /* The optional front end loads PyTorch only on the first ordinary phrase.
    Locate it next to this binary, regardless of the caller's working directory. */
-static void frontend(bool trace) {
+static void frontend(bool trace, bool brain, const char *flag) {
     char exe[4096],script[4096],python[4096];
     ssize_t n=readlink("/proc/self/exe",exe,sizeof exe-1);
     if(n<=0 || n>=(ssize_t)sizeof exe-1)return;
@@ -91,12 +91,14 @@ static void frontend(bool trace) {
     const char *home=getenv("HOME");
     char *slash=strrchr(exe,'/');
     if(!slash || !home)return;
-    if(snprintf(script,sizeof script,"%.*s/dialog_encoder.py",(int)(slash-exe),exe)>=(int)sizeof script)return;
+    const char *file=brain?"brains/cli.py":"dialog_encoder.py";
+    if(snprintf(script,sizeof script,"%.*s/%s",(int)(slash-exe),exe,file)>=(int)sizeof script)return;
     if(snprintf(python,sizeof python,"%s/ds/.venv/bin/python",home)>=(int)sizeof python)return;
     if(access(script,R_OK))return;
     if(access(python,X_OK))strcpy(python,"/usr/bin/python3");
-    execl(python,python,"-B","-u",script,exe,trace?"--trace":NULL,(char *)NULL);
-    perror("dialog_encoder.py");
+    if(brain) execl(python,python,"-B","-u",script,flag,(char *)NULL);
+    else execl(python,python,"-B","-u",script,exe,trace?"--trace":NULL,(char *)NULL);
+    perror(file);
 }
 
 int main(int argc,char **argv) {
@@ -108,10 +110,16 @@ int main(int argc,char **argv) {
     bool wire=nargs==3 && !strcmp(argv[2],"--wire");
     bool manual=nargs==3 && !strcmp(argv[2],"--manual");
     bool dialog=(nargs==2 || wire || manual) && !strcmp(argv[1],"dialog");
-    if(dialog && !wire && !manual)frontend(trace);
+    if(argc>=2 && !strcmp(argv[1],"brain")) {
+        if(argc==2 || (argc==3 && (!strcmp(argv[2],"--partial") || !strcmp(argv[2],"--assisted"))))
+            frontend(false,true,argv[2]);
+        fputs("nerve brain [--partial|--assisted]\n",stderr);
+        return 2;
+    }
+    if(dialog && !wire && !manual)frontend(trace,false,NULL);
     if(!dialog && !((ask && argc>=4) || ((train || (argc>1 && !strcmp(argv[1],"test"))) &&
                                (argc==2 || argc==3)))) {
-        fputs("nerve dialog [--manual] [--trace]\nnerve ask CONTEXT QUESTION [QUESTION ...]\nnerve train|test [FILE.jsonl]\n",stderr);
+        fputs("nerve brain [--partial|--assisted]\nnerve dialog [--manual] [--trace]\nnerve ask CONTEXT QUESTION [QUESTION ...]\nnerve train|test [FILE.jsonl]\n",stderr);
         return 2;
     }
     if(!load_properties(&engine.properties)) {
