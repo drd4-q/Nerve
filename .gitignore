@@ -12,3 +12,7 @@
 /knowledge.sqlite3
 /entities.jsonl
 /raw/
+pointer/tiny7000/
+pointer/rubert/
+pointer/tiny/
+__pycache__/
