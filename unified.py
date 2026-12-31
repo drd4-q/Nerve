@@ -15,6 +15,7 @@ from cli import Session as Brain
 from graph import LOC, IS, NEED, CAN, MOVE
 from personal import Personal, database, TEXT, SOURCE, key
 from plan import WORDS, Gap
+import dialog_repair as repair
 
 HELP="""Вводите факты, вопросы и задачи обычными фразами.
 Ясный факт запоминаю в этом разговоре. При сомнении предложу выбор.
@@ -68,7 +69,18 @@ class Facts(dialog.Session):
         return None
 
     def phrase(self,line,*,importing=False):
-        expanded=self.owned_state(line)
+        card=repair.service_card(line,self.backend.keys.morph)
+        if card:
+            if self.guard is None:
+                self.guard=dialog.CardGuard(self.backend.keys.morph)
+            self.draft=dialog.Draft(line,self.previous,[card],guard=self.guard)
+            try:
+                self.preview_input()
+                self.draft.show()
+            except ValueError as error:
+                self.reject(error)
+            return
+        expanded=repair.state_phrase(line,self.backend.keys.morph) or self.owned_state(line)
         super().phrase(expanded or line,importing=importing)
         if expanded and self.draft:
             self.draft.text=line
@@ -142,6 +154,8 @@ class Session:
         self.brain=Advice(store)
         self.choice=None
         self.last_file=None
+        self.repairs=repair.Repairs(self.brain.planner.lang)
+        self.followup=None
         self.seen={}
         self.places={}
 
@@ -154,6 +168,7 @@ class Session:
             # A correction may replace an entity. Do not keep its old state.
             self.seen.clear()
             self.places.clear()
+            self.repairs=repair.Repairs(self.brain.planner.lang)
             self.brain.memory=p.memory=memory=type(memory)()
         for i,c in b.records.items():
             if i in self.seen:
@@ -169,6 +184,10 @@ class Session:
             source=src.cite() if src else b.utterances.get(i) or (d.text if d and not d.edited else b.evidence.get(i,x))
             if c.get("place"):
                 place=c["place"]
+                if atom["kind"]=="PROPERTY" and val in repair.SERVICE:
+                    phrase=place["relation"]+" "+p.lang.form(place["object"],"loct")
+                    self.repairs.sites.setdefault(x,{})[phrase]=(neg,cite(source))
+                    continue
                 if atom["kind"]!="PROPERTY" or val not in STATICS or place["relation"] not in ("в","на","у","во"):
                     continue
                 y=place["object"]
@@ -191,12 +210,19 @@ class Session:
                 x,val=val,"pass/"+verb
             elif atom["kind"]!="PROPERTY":
                 continue
-            fault=val in {"pass/сломать","pass/поломать","сломаться","поломаться","неисправен","неисправна","неисправно"}
+            fault=val in repair.RESULTS or val in repair.DAMAGE or val in {"неисправен","неисправна","неисправно","неисправны"}
             working=val in {"работать","исправен","исправна","исправно","исправны"}
             repaired=val in {"pass/починить","pass/отремонтировать"}
             if not (fault or working or repaired and not neg):
                 continue
             broken=fault and not neg or working and neg
+            if broken and any(n.is_known and n.tag.POS=="NOUN" and n.tag.animacy=="inan"
+                              for n in p.lang.morph.parse(x)):
+                self.repairs.faults[x]=cite(source)
+                if neg and val=="работать" and d and repair.state_phrase(d.text,b.keys.morph,stopped=True)==x:
+                    self.repairs.stopped[x]=cite(source)
+            else:
+                self.repairs.faults.pop(x,None)
             if p.world.isa(x,"транспорт"):
                 # A broken component alone says nothing about mobility.
                 if broken and memory.motion.get(x,(None,))[0] in ("no","flat"):
@@ -318,13 +344,15 @@ class Session:
         if line=="/help":
             return HELP
         if line=="/reset":
-            self.choice=self.last_file=None
+            self.choice=self.last_file=self.followup=None
             self.seen.clear()
             self.places.clear()
+            self.repairs=repair.Repairs(self.brain.planner.lang)
             self.fact(line)
             return b.handle(line)
         if line=="/cancel":
-            self.choice=None
+            self.choice=self.followup=None
+            self.repairs.cancel()
             if self.facts.pending():
                 self.fact(line)
             return b.handle(line)
@@ -339,6 +367,11 @@ class Session:
             return b.handle(line) if self.last_file=="learn" else self.fact(line)
         if line=="/report":
             return b.handle(line)
+        if self.repairs.pending:
+            if line.endswith("?"):
+                self.repairs.cancel()
+            else:
+                return self.repairs.reply(line,b)
         if cmd=="/guess":
             out=b.handle(line)
             return out+"\nИсточник — граф, догадка." if out.startswith("Предположение") else out
@@ -360,7 +393,13 @@ class Session:
         if self.facts.pending():
             if cmd in BRAIN_COMMANDS:
                 return "Сначала завершите уточнение или введите /cancel."
-            return self.fact(line)
+            before=len(self.facts.backend.records)
+            out=self.fact(line)
+            if self.followup and not self.facts.pending():
+                followup,self.followup=self.followup,None
+                if len(self.facts.backend.records)>before:
+                    return self.handle(followup)
+            return out
         if b.pending_turn() and line.endswith("?") and not (b.reading and b.reading.current):
             # A new question is not consent to write. A list of tools can
             # itself end with '?' and should complete a pending comparison.
@@ -379,12 +418,34 @@ class Session:
         if len(line.encode())>=2047 or any(ord(c)<32 for c in line):
             return dialog.UNSUPPORTED
         b.clear()
+        parts=repair.split_turn(line,QUESTION,self.facts.backend.keys.morph)
+        if parts:
+            assertion,question=parts
+            before=len(self.facts.backend.records)
+            observation=self.motion(assertion)
+            if not observation:
+                out=self.fact(assertion)
+                if self.facts.pending():
+                    self.followup=question
+                    return out
+                if len(self.facts.backend.records)==before:
+                    return out
+            focus=tuple(dict.fromkeys(c["claim"]["subject"] for c in list(self.seen.values())[before:]
+                                      if c["claim"]["subject"] in self.repairs.faults))
+            if focus:
+                prompt=self.repairs.question(question,b,focus)
+                if prompt:
+                    return prompt
+            return self.handle(question)
         observation=self.motion(line)
         if observation:
             return observation
         words=WORDS.findall(line.casefold())
         if words and words[0] in QUESTION and line[-1] not in ".!?" and not line.startswith(("+","!","=")):
             line+="?"
+        suggestion=self.repairs.question(line,b)
+        if suggestion:
+            return suggestion
         route=self.route(line)
         if route=="choose":
             self.choice=line
@@ -440,6 +501,9 @@ class Console:
         if not out or line in ("/help","/facts","/links","/skipped","/report") or line.startswith("/find "):
             return out
         if out.startswith("Сначала завершите уточнение"):
+            return out
+        if self.session.repairs.pending:
+            self.why=self.session.repairs.why+"\nЦель ремонта пока не подтверждена."
             return out
         if self.session.choice:
             self.why=f"«{self.session.choice}» можно понять как вопрос о фактах или просьбу о совете."
