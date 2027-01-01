@@ -20,7 +20,7 @@ def modifier(adj, noun):
             and (adj.tag.number=="plur" or adj.tag.gender==noun.tag.gender))
 
 
-def separate(text,morph):
+def separate(text,morph,removed=None):
     """One positive clause. Preserve original spelling and order, including ё."""
     matches = list(WORDS.finditer(text))
     words = [m[0].casefold() for m in matches]
@@ -41,8 +41,9 @@ def separate(text,morph):
             return " ".join((text[:m.start()]+text[m.end():]).split()),(m[0],)
     if sensitive.intersection(words) or "," in text or ";" in text:
         return text,()
-    if any(p.tag.POS=="INFN" or p.normal_form in ("хотеть","пообещать","обещать")
-           for row in forms for p in row if p.is_known):
+    if any((p.tag.POS=="INFN" and not (words[i]=="есть" and "у" in words[:i]))
+           or p.normal_form in ("хотеть","пообещать","обещать")
+           for i,row in enumerate(forms) for p in row if p.is_known):
         return text,()
     verbs = [i for i,row in enumerate(forms) if
              not (i and forms[i-1][0].tag.POS=="PREP") and
@@ -84,6 +85,15 @@ def separate(text,morph):
                                     "утро","вечер","ночь","день"}) for p in forms[1]):
                 remove.update((0,1))
     for i,w in enumerate(words):
+        # Ordinals modify a location just like other agreeing adjectives.
+        if (i and i+1<len(words) and forms[i-1][0].tag.POS=="PREP" and any(
+                a.is_known and a.tag.POS=="ADJF" and "Anum" in a.tag
+                and a.normal_form not in UNSAFE and n.is_known and n.tag.POS=="NOUN"
+                and a.tag.case==n.tag.case and a.tag.number==n.tag.number
+                and (a.tag.number=="plur" or a.tag.gender==n.tag.gender)
+                for a in forms[i] for n in forms[i+1])):
+            remove.add(i)
+            continue
         # A common animate title in apposition to an explicit name.
         # Both must be singular nominatives. Do not infer a class fact.
         if (i+1<len(words) and len(verbs)==1 and matches[i+1][0].istitle()
@@ -107,7 +117,10 @@ def separate(text,morph):
             if len(verbs)==1 and (j in verbs or (start-1 in verbs and j==len(words))):
                 remove.add(i)
             continue
-        if i in verbs or not any(p.tag.POS=="ADJF" and p.score>=forms[i][0].score for p in forms[i]):
+        if i in verbs or not any(p.tag.POS=="ADJF" and
+                (p.score>=forms[i][0].score or (i and forms[i-1][0].tag.POS=="PREP"
+                 and "Qual" in p.tag))
+                for p in forms[i]):
             continue
         j = i+1
         while j<len(words) and forms[j][0].tag.POS=="ADJF":
@@ -120,6 +133,8 @@ def separate(text,morph):
     if any(i+1<len(words) and text[matches[i].end():matches[i+1].start()].strip()
            for i in remove):
         return text,()
+    if removed is not None:
+        removed.extend(sorted(remove))
     rest = tuple(matches[i][0] for i in sorted(remove))
     if len(",".join(rest).encode())>=288:
         raise IncompleteCard("Слишком длинное описание. Разделите фразу.")
@@ -128,3 +143,35 @@ def separate(text,morph):
         m=matches[i]
         clean=clean[:m.start()]+" "+clean[m.end():]
     return " ".join(clean.split()),rest
+
+
+def attach(text,line,rest,removed,morph):
+    """Bind each agreeing modifier to the slot containing its head noun.
+    Verbal adverbs and unattached descriptions remain event-level qualifiers.
+    """
+    from dialog_guard import fields
+    if not removed:
+        return rest
+    atom=fields([line])[0][0]
+    words=WORDS.findall(text)
+    roles={"subject":atom.subject}
+    if atom.kind in ("h","r"):
+        roles["value"]=atom.value
+    if atom.place:
+        roles["place"]=atom.place[1]
+    if atom.participant:
+        roles["participant"]=atom.participant[1]
+    result=[]
+    for i,word in zip(removed,rest,strict=True):
+        j=i+1
+        while j in removed:
+            j+=1
+        if j==len(words) or not any(p.tag.POS=="ADJF" for p in morph.parse(word)):
+            result.append(word)
+            continue
+        nouns={p.normal_form for p in morph.parse(words[j]) if p.tag.POS=="NOUN" and p.is_known}
+        possible=[role for role,key in roles.items() if key.casefold() in nouns|{words[j].casefold()}]
+        if len(possible)!=1:
+            raise IncompleteCard("Уточните, к чему относится «"+word+"».")
+        result.append(possible[0]+"="+word)
+    return tuple(result)

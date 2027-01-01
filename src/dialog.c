@@ -1,7 +1,7 @@
 #include "dialog.h"
 #include <stdlib.h>
 
-typedef enum { POLAR, WHO, WHERE, WHEN, WHAT, ROLE, TO, FROM, ON_PERSON, ON_THING } Target;
+typedef enum { POLAR, WHO, WHERE, WHEN, CLOCK, COUNT, WHAT, ROLE, TO, FROM, ON_PERSON, ON_THING } Target;
 enum { SUBJECT, VALUE, OTHER, SLOTS_PER_CARD };
 #define WORDS 64
 typedef struct { int gender; bool plural; char group[WORD]; } Tag;
@@ -117,6 +117,8 @@ static bool parse_turn(Turn *t,char **w,int n) {
     }
     if(t->ask && i<n) {
         if(!strcmp(w[i],"где")) { t->target=WHERE; i++; }
+        else if(!strcmp(w[i],"во-сколько")) { t->target=CLOCK; i++; }
+        else if(!strcmp(w[i],"сколько")) { t->target=COUNT; i++; }
         else if(!strcmp(w[i],"когда")) { t->target=WHEN; i++; }
         else if(!strcmp(w[i],"куда")) { t->target=TO; i++; }
         else if(!strcmp(w[i],"откуда")) { t->target=FROM; i++; }
@@ -395,12 +397,8 @@ static void open_answer(Dialog *d,const Turn *t) {
         const Card *c=memory_get(m,id);
         const Atom *a=&c->claim;
         if((c->source!=FACT && c->source!=CONDITION) || c->missing)continue;
-        if((*q->residual || a->neg) && !same_description(c->residual,q->residual)) {
-            /* An appositive may precede a requested adverb. Prove the
-               complete description below, never a partial denial. */
-            const char *tail=strrchr(c->residual,',');
-            if(a->neg || !tail || !same_description(tail+1,q->residual))continue;
-        }
+        if(a->neg ? !same_description(c->residual,q->residual)
+                  : !covers_description(c->residual,q->residual))continue;
         bool passive=(t->target==WHEN || t->target==WHERE) && c->source==FACT &&
                      passive_match(goal,a);
         char *answer=values[count];
@@ -425,6 +423,13 @@ static void open_answer(Dialog *d,const Turn *t) {
            (*q->place.relation && !same_place(&q->place,&c->place)))continue;
         if(route) {
             /* The projected endpoint was filled during matching. */
+        } else if(t->target==COUNT) {
+            if(a->neg || c->source!=FACT || a->kind!=RELATION ||
+               strncmp(c->residual,"count=",6))continue;
+            size_t n=strcspn(c->residual+6,",");
+            if(!n || n>=WORD)continue;
+            memcpy(answer,c->residual+6,n);
+            answer[n]=0;
         } else if(t->target==ROLE) {
             strcpy(answer,c->participant.object);
         } else if(t->target==WHO) {
@@ -438,14 +443,16 @@ static void open_answer(Dialog *d,const Turn *t) {
             if(!*c->place.relation || !*c->place.object)continue;
             snprintf(answer,2*WORD,"%s:%s",c->place.relation,c->place.object);
         } else {
+            if(t->target==CLOCK && !at.minute && !at.hour12)continue;
             if(!dated(at) || same_moment(want,at))continue;
             moment_write(answer,at);
         }
         unsigned i=0;
-        while(i<count && strcmp(answer,values[i]))i++;
+        while(i<count && (strcmp(answer,values[i]) ||
+              (d->wire && !same_description(c->residual,memory_get(m,ids[i])->residual))))i++;
         if(i<count)continue;
         Card bound={.claim=*a,.place=c->place,.participant=c->participant,.time=-1};
-        if(*q->residual)strcpy(bound.residual,c->residual);
+        strcpy(bound.residual,c->residual);
         Result r=engine_ask_card(d->e,bound);
         if(r.answer!=1 || r.limited)continue;
         if(*c->participant.role && !a->neg) {
@@ -453,10 +460,12 @@ static void open_answer(Dialog *d,const Turn *t) {
                answer such as its recipient. Never drop a negative argument. */
             Card general=bound;
             general.participant=(Participant){0};
+            *general.residual=0;
             Result check=engine_ask_card(d->e,general);
             if(check.answer!=1 || check.limited)continue;
         }
         if(passive) {
+            *bound.residual=0;
             bound.claim=*goal;
             bound.claim.when=at;
             r=engine_ask_card(d->e,bound);
@@ -473,7 +482,7 @@ static void open_answer(Dialog *d,const Turn *t) {
     }
     if(!count) { fputs("неизвестно\n",d->out);return; }
     if(d->wire) {
-        static const char *keys[]={[WHERE]="где",[WHEN]="когда",[TO]="куда",
+        static const char *keys[]={[WHERE]="где",[WHEN]="когда",[CLOCK]="во-сколько",[COUNT]="сколько",[TO]="куда",
             [FROM]="откуда",[ON_PERSON]="на-ком",[ON_THING]="на-чём"};
         const char *key=keys[t->target];
         if(t->target==ROLE)key=!strcmp(q->participant.object,"кого")?"на/anim":q->participant.role;

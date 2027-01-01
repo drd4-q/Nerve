@@ -48,7 +48,7 @@ def fields(lines):
                     place = pair
             elif item.startswith("R:"):
                 speakers.append(item[2:])
-            elif item not in ("if","U","&",">","где","когда","куда","откуда","на-ком","на-чём"):
+            elif item not in ("if","U","&",">","где","когда","сколько","во-сколько","куда","откуда","на-ком","на-чём"):
                 kind = item.lstrip("!")
                 subject,_,tag = next(words).partition(":")
                 action = next(words) if kind in ("r","s") else ""
@@ -90,7 +90,7 @@ class CardGuard:
         if word.istitle() and self.form(word)!=self.form(word.lower()):
             return {self.form(word)[0]}
         return {p.normal_form.replace("ё","е") for p in parses
-                if p.tag.POS=="NOUN" and p.score==parses[0].score}
+                if p.tag.POS=="NOUN" and (p.score==parses[0].score or "Pltm" in p.tag)}
 
     def keys(self, field):
         # Input words can be oblique. Only card fields are already in
@@ -146,10 +146,14 @@ class CardGuard:
         for line in lines:
             words = line.split()
             start = 1+int(words[1].startswith("@"))
-            if words[0]=="?" and words[start] in ("где","когда","куда","откуда","на-ком","на-чём"):
+            if words[0]=="?" and words[start] in ("где","когда","сколько","во-сколько","куда","откуда","на-ком","на-чём"):
                 covered.update(words[start].split("-"))
+                if words[start]=="во-сколько":
+                    if not re.search(r"\bво\s+сколько\b",text,re.I):
+                        raise IncompleteCard("Проверьте вопрос о часе.")
+                    covered.discard("во")
         if lines[0].startswith("? ") and "если" not in tokens:
-            required = set(tokens) & {"где","когда","куда","откуда","кто"}
+            required = set(tokens) & {"где","когда","сколько","куда","откуда","кто"}
             if "на" in tokens:
                 if any(a=="на" and b in ("ком","чем","чём") for a,b in zip(tokens,tokens[1:])):
                     required.update(("на","ком" if "ком" in tokens else "чём"))

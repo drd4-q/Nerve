@@ -20,6 +20,31 @@ bool same_description(const char *a,const char *b) {
     return *x==*y;
 }
 
+/* A more detailed positive answer can contain other qualifiers. Match
+   whole, role-labelled tokens only, never substrings of a noun phrase. */
+bool covers_description(const char *fact,const char *query) {
+    if(!*query || same_description(fact,query))return true;
+    /* Legacy clients supplied a single adjective with no slot.
+       Only match a lone qualifier, never guess between multiple roles. */
+    const char *eq=strchr(fact,'=');
+    if(eq && !strchr(fact,',') && !strchr(query,'='))
+        return same_description(eq+1,query);
+    char want[3*WORD],have[3*WORD];
+    strcpy(want,query);
+    strcpy(have,fact);
+    for(char *s=have;*s;s++)if(*s==',')*s=0;
+    const char *end=have+strlen(fact);
+    for(char *w=want;w;) {
+        char *next=strchr(w,',');
+        if(next)*next++=0;
+        const char *h=have;
+        while(h<end && !same_description(w,h))h+=strlen(h)+1;
+        if(h>=end)return false;
+        w=next;
+    }
+    return true;
+}
+
 Result engine_ask(Engine *e,const char *question) {
     Card q;
     if(!encode_question_with_properties(question,&q,&e->properties)) return (Result){.limited=true};
@@ -37,7 +62,8 @@ Result engine_ask_card(Engine *e,Card q) {
             const Card *c=memory_get(&e->mem,i);
             if(c->source!=FACT || c->missing || c->time!=q.time ||
                !same_key(c->claim,q.claim) || !same_context(c,&q) ||
-               !same_description(q.residual,c->residual))continue;
+               !(c->claim.neg ? same_description(q.residual,c->residual)
+                              : covers_description(c->residual,q.residual)))continue;
             if(c->claim.neg)no=i;
             else yes=i;
         }

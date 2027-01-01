@@ -105,7 +105,7 @@ class Words:
             body = "по словам "+self.noun(speakers[0],"gent")+", "+body
         if "U" in tokens:
             body = "по слухам, "+body
-        for target in ("где","когда","куда","откуда","на-ком","на-чём"):
+        for target in ("где","когда","сколько","во-сколько","куда","откуда","на-ком","на-чём"):
             if target in tokens:
                 body = target.replace("-"," ")+" "+body
         return body
@@ -190,6 +190,6 @@ class Words:
                 gaps.append(label+" «"+self.line("+ "+raw)+"».")
         if gaps:
             return " ".join(dict.fromkeys(gaps))
-        if goal.split()[0] in ("кто","что","где","когда","куда","откуда","на-ком","на-чём") or re.search(r"\b(что|кому|кем|чем)\b",goal):
+        if goal.split()[0] in ("кто","что","где","когда","сколько","во-сколько","куда","откуда","на-ком","на-чём") or re.search(r"\b(что|кому|кем|чем)\b",goal):
             return "Не установлено, "+goal+"."
         return "Нет данных, верно ли «"+goal+"»."

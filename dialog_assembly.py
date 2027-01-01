@@ -39,7 +39,22 @@ def group(morph, words):
 def role(morph, phrase):
     if noun(morph,phrase):
         return phrase
-    pair=group(morph,phrase.split())
+    words=phrase.split()
+    # Retain agreeing titles and their genitive dependent as one key.
+    # No implication that a former or prospective employee holds a post.
+    from dialog_modifiers import modifier
+    for i in range(1,len(words)):
+        head=noun(morph,words[i])
+        if not head or head.tag.animacy!="anim" or "Name" in head.tag:
+            continue
+        if not all(any(modifier(p,head) or
+                    (p.is_known and p.tag.POS=="ADJF" and "Anum" in p.tag
+                     and p.tag.case=="nomn" and agrees(p,head)) for p in morph.parse(w))
+                   for w in words[:i]):
+            continue
+        if len(words)==i+1 or (len(words)==i+2 and noun(morph,words[-1],"gent")):
+            return "/".join(words)
+    pair=group(morph,words)
     return pair[0] if pair else None
 
 
@@ -69,7 +84,7 @@ def nominal(parser,text):
         name,title=pair
         return f"{sign} m {parser.noun(name)} {title}"
     body=" ".join(text.rstrip(".!?").casefold().split())
-    if ask and body.startswith("кто ") and len(body.split())==3:
+    if ask and body.startswith("кто ") and len(body.split())>=3:
         title=role(morph,body[4:])
         if title:
             return "? m кто "+title
@@ -85,6 +100,31 @@ def nominal(parser,text):
     subject,title=role(morph,left),role(morph,right)
     if subject and title:
         return f"{sign} m {parser.noun(subject)} {title}"
+
+
+def occupation(parser,text):
+    """Present affirmative with an animate instrumental, no preposition."""
+    if not re.fullmatch(r"[а-яёА-ЯЁ ]+[.!]?",text):
+        return None
+    words=text.rstrip(".!").lower().split()
+    if len(words)!=3:
+        return None
+    m=parser.morph
+    for i,w in enumerate(words):
+        v=form(m,w,"VERB","indc","pres","sing","3per")
+        if not v or v.normal_form!="работать":
+            continue
+        others=words[:i]+words[i+1:]
+        for actor,title in (others,others[::-1]):
+            n=noun(m,actor)
+            job=noun(m,title,"ablt")
+            if not (n and job and n.tag.animacy==job.tag.animacy=="anim"):
+                continue
+            if job.tag.grammemes.intersection({"Name","Surn","Patr","Geox"}):
+                continue
+            who=parser.noun(n.normal_form)
+            role=job.normal_form
+            return [f"+ ^ablt:{parser.noun(role)} p {who} {w}",f"+ m {who} {role}"]
 
 
 def state(parser, words, question):

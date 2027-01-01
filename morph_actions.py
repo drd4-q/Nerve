@@ -18,7 +18,7 @@ def item_noun(parses, case):
     """Select a common noun licensed by its syntactic case, not the top POS."""
     options = [p for p in parses if p.is_known and p.tag.POS=="NOUN" and
                p.tag.case==case and "Abbr" not in p.tag]
-    return max(options, key=lambda p:(p.score,p.tag.animacy=="inan"),default=None)
+    return max(options, key=lambda p:("Pltm" in p.tag,p.score,p.tag.animacy=="inan"),default=None)
 
 
 # Lexical inverses share one ordered scale. Never infer an inverse
@@ -110,7 +110,7 @@ class PredicateKeys:
         if not parts or parts[0] not in ("+","?"):
             return line
         i = 1
-        while i<len(parts) and (parts[i].startswith(("@","%","^","R:")) or parts[i] in ("U","if","где","когда","куда","откуда","на-ком","на-чём")):
+        while i<len(parts) and (parts[i].startswith(("@","%","^","R:")) or parts[i] in ("U","if","где","когда","сколько","во-сколько","куда","откуда","на-ком","на-чём")):
             i += 1
         start = 1
         premise = parts[1:2]==["if"]

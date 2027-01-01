@@ -6,7 +6,7 @@ import dialog_events
 from dialog_assembly import group
 from dialog_time import IncompleteCard
 
-PREFIX = {"где","когда","куда","откуда","на-ком","на-чём"}
+PREFIX = {"где","когда","сколько","во-сколько","куда","откуда","на-ком","на-чём"}
 ROLES = {"на кого":"на/acc", "на что":"на/acc", "кому":"datv", "с кем":"с", "чем":"ablt"}
 TARGETS = PREFIX | {"кто","что","кого"} | {"^"+role+":"+q.split()[-1] for q,role in ROLES.items()}
 # The user's "я" is "ты" when nerve answers, and the other way round.
@@ -49,6 +49,11 @@ def parse_object(encoder, body):
 def parse(encoder, text):
     body = text.rstrip("?!, ").lower().strip()
     asked = re.sub(r"^а\s+","",body)
+    if asked.startswith("во сколько ") and text.endswith("?"):
+        timed=parse(encoder,"когда "+asked[len("во сколько "):]+"?")
+        if not timed or len(timed)!=1 or not timed[0].startswith("? когда "):
+            raise IncompleteCard("Уточните событие, для которого нужен час.")
+        return [timed[0].replace("? когда ","? во-сколько ",1)]
     # Resolve prepositional questions before matching a bare instrument.
     asked = re.sub(r"\bна\s+ч[её]м\b","на-чём",asked)
     asked = re.sub(r"\bна\s+ком\b","на-ком",asked)
@@ -146,7 +151,7 @@ def parse(encoder, text):
     return ["? "+target+" "+line[2:]]
 
 
-def place(raw, morph, source=""):
+def place(raw, morph, source="", modifiers=()):
     prep, noun = raw.split(":",1)
     if prep=="наречие":
         return noun
@@ -156,8 +161,11 @@ def place(raw, morph, source=""):
         # Reuse the attested case and number. Both "столу" and "столе"
         # have locative readings, but they are not interchangeable.
         words = re.findall(r"[^\W\d_]+",source)
-        for a,b in zip(words,words[1:]):
-            if a.casefold()==prep and any(p.is_known and p.tag.POS=="NOUN" and
+        expected=[prep,*(w.casefold() for w in modifiers)]
+        for i,b in enumerate(words):
+            if i<len(expected) or [w.casefold() for w in words[i-len(expected):i]]!=expected:
+                continue
+            if any(p.is_known and p.tag.POS=="NOUN" and
                     p.normal_form==noun.lower() and (p.tag.case==case or
                     (case=="loct" and p.tag.case=="loc2")) for p in morph.parse(b)):
                 return prep+" "+b
@@ -228,7 +236,35 @@ def date_words(text,morph):
     return result
 
 
-def render(line,morph,calendar,utterances=None,used=None,*,names_only=False):
+def qualify(answer,target,raw,card):
+    """Project just the modifiers of the returned slot, in source order."""
+    if target in ("кто","у-кого","что/nom"):
+        role="subject"
+    elif target in ("что","что/acc","кого"):
+        role="value"
+    elif target in ("где","на-ком","на-чём"):
+        role="place"
+    elif target in ("куда","откуда"):
+        arg=card.get("participant",{})
+        role="participant" if arg.get("object")==raw.partition(":")[2].lower() else "value"
+    elif target in ROLES.values() or target=="на/anim":
+        role="participant"
+    else:
+        return answer
+    info=card.get("qualifiers",{})
+    if role=="value" and info.get("count") and info.get("unit"):
+        return info["count"][0]+" "+info["unit"][0]
+    words=info.get(role,[])
+    if not words:
+        return answer
+    prefix=""
+    if target in ("где","на-ком","на-чём","куда","откуда","у-кого","с","на/acc","на/anim"):
+        prep,space,answer=answer.partition(" ")
+        prefix=prep+space
+    return prefix+" ".join([*(w.lower() for w in words),answer])
+
+
+def render(line,morph,calendar,utterances=None,used=None,*,names_only=False,records=None):
     _,target,*items = line.rstrip("\n").split("\t")
     answers = []
     for idx,value in zip(items[::2],items[1::2],strict=True):
@@ -236,6 +272,10 @@ def render(line,morph,calendar,utterances=None,used=None,*,names_only=False):
                            not dialog_events.form(morph,value,"NOUN","Name","nomn")):
             continue
         before=len(answers)
+        card=(records or {}).get(int(idx),{})
+        def location():
+            return place(value,morph,(utterances or {}).get(int(idx),""),
+                         card.get("qualifiers",{}).get("place",()))
         if target=="у-кого":
             pronoun={"я":"тебя","ты":"меня","мы":"вас","вы":"нас"}.get(value)
             answers.append("у "+pronoun if pronoun else place("у:"+value,morph,(utterances or {}).get(int(idx),"")))
@@ -250,7 +290,7 @@ def render(line,morph,calendar,utterances=None,used=None,*,names_only=False):
                 if not any(p.tag.animacy==animacy and p.normal_form==noun.lower()
                            for p in morph.parse(noun) if p.tag.POS=="NOUN"):
                     continue
-                answers.append(place(value,morph,(utterances or {}).get(int(idx),"")))
+                answers.append(qualify(location(),target,value,card))
                 if used is not None:used.append(int(idx))
                 continue
             case = "gent" if target=="откуда" else "datv" if prep=="к" else "accs"
@@ -288,18 +328,24 @@ def render(line,morph,calendar,utterances=None,used=None,*,names_only=False):
             label = next((k for k,v in timing.DAYS.items() if v==delta),day)
             answers.append(f"да (по факту за {label})")
         elif target=="где":
-            answers.append(place(value,morph,(utterances or {}).get(int(idx),"")))
-        elif target=="когда":
+            answers.append(location())
+        elif target=="сколько":
+            answers.append(value)
+        elif target in ("когда","во-сколько"):
             answers.append(moment(value,calendar.get(int(idx),{})))
         else:
             head,_,dependent=value.partition("/")
             if (target=="кто" and len(items)==2 and dependent and
                     dialog_events.form(morph,head,"NOUN","anim","nomn") and
                     dialog_events.form(morph,dependent,"NOUN","Name","gent")):
-                # One animate role suffices in a short answer. The possessor
-                # stays in the key, proof and source sentence.
-                value=head
+                value=head+" "+dependent.capitalize()
             answers.append(" и ".join(SPEAKER.get(v,v).replace("/"," ") for v in value.split("+")))
-        if used is not None and len(answers)>before:
-            used.append(int(idx))
+        if len(answers)>before:
+            answers[-1]=qualify(answers[-1],target,value,card)
+            if used is not None:
+                used.append(int(idx))
+    if target=="сколько" and len(set(answers))>1:
+        if used is not None:
+            used.clear()
+        return "неизвестно\n"
     return (", ".join(dict.fromkeys(answers)) or "неизвестно")+"\n"

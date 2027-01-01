@@ -12,6 +12,7 @@ import dialog_time as timing
 import dialog_open
 import dialog_nominals
 import dialog_assembly
+import dialog_quantity
 import dialog_document
 import dialog_events
 import dialog_fields
@@ -147,7 +148,7 @@ class Encoder:
             if not options:
                 return []
             form = (item_noun(options,case) if held and not pronoun else None)
-            form = form or person_name(options) or options[0]
+            form = form or person_name(options) or next((p for p in options if "Pltm" in p.tag),options[0])
             if not held and not pronoun and case=="nomn" and form.tag.number=="plur":
                 name = w+":мн"
             else:
@@ -524,6 +525,17 @@ class Encoder:
                     token = words[positions[j]].lower()
                     if card[slot][key] and PRONOUN.fullmatch(token):
                         card[slot][key] = token
+                    elif (card[slot]["kind"]=="RELATION" and card[slot][key]
+                          and comparative(self.morph,card[slot]["action"])):
+                        # A genitive comparative complement may have been
+                        # lemmatised as a singular homonym of a plural-only noun.
+                        case="gent" if key=="value" else "nomn"
+                        forms=self.morph.parse(token)
+                        noun=item_noun(forms,case)
+                        if noun and "Pltm" in noun.tag and any(
+                                p.tag.POS=="NOUN" and p.tag.case==case and
+                                p.normal_form==card[slot][key].lower() for p in forms):
+                            card[slot][key]=noun.normal_form
             speaker = words[positions[6]].lower()
             if card["speaker"] and PRONOUN.fullmatch(speaker):
                 card["speaker"] = speaker
@@ -551,6 +563,8 @@ class Encoder:
             draft = self.draft(clause,previous)
             if not draft.lines or (len(parts)>1 and draft.joint):
                 raise IncompleteCard(f"Уточните событие «{raw}».")
+            if draft.quantity:
+                raise IncompleteCard("Уточните время и количество для одного события.")
             if len(parts)==1:
                 main = draft.main_event
             lines.extend(timing.stamp(draft.lines,when))
@@ -585,11 +599,14 @@ class Encoder:
         modal = dialog_clauses.modal(self,text)
         if modal:
             return Draft(text,previous,[modal])
+        count=dialog_quantity.quantity(self.morph,text)
+        if count:
+            return Draft(text,previous,[count.line],quantity=count)
         core,residual = dialog_modifiers.separate(text,self.morph)
         if residual:
             draft = self.draft(core,previous)
-            if (len(draft.lines)!=1 or draft.joint or draft.residual or not re.fullmatch(
-                    r"[+?] (?:[@%^]\S+ |где |когда |куда |откуда |на-ком |на-чём )*!?[prh] .+",draft.lines[0])):
+            if (len(draft.lines)!=1 or draft.joint or draft.residual or draft.quantity or not re.fullmatch(
+                    r"[+?] (?:[@%^]\S+ |где |когда |во-сколько |куда |откуда |на-ком |на-чём )*!?[prh] .+",draft.lines[0])):
                 raise IncompleteCard("Неясно, к какому факту относится описание.")
             draft.text,draft.residual = text,residual
             return draft
@@ -679,7 +696,12 @@ def unpack(parts):
                 h,m = map(int,moment.clock.split(":"))
                 card["time"] = 60*h+m
     if len(parts)>21 and parts[21]:
-        card["residual"] = parts[21].split(",")
+        card["residual"] = []
+        for entry in parts[21].split(","):
+            slot,sep,word=entry.partition("=")
+            card["residual"].append(word if sep else entry)
+            if sep:
+                card.setdefault("qualifiers",{}).setdefault(slot,[]).append(word)
     if len(parts)>=26:
         for i,key in ((22,"claim"),(24,"premise")):
             for offset,role in enumerate(("subject","value")):
@@ -844,7 +866,7 @@ class Backend:
                 support[idx] = path
             elif s.startswith("\x1fanswers\t"):
                 used = []
-                output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar,self.utterances,used,names_only=names_only))
+                output.insert(0,dialog_open.render(s,self.keys.morph,self.calendar,self.utterances,used,names_only=names_only,records=self.records))
                 self.proof = [i for idx in used for i in support.get(idx,[idx])]
             elif s.startswith("\x1fproof"):
                 self.proof = [int(i) for i in s.split()[1:]]
@@ -858,6 +880,9 @@ class Backend:
                 if self.full:
                     idx = int(parts[0])
                     wording = self.words.record(parts,source or original,self.surface.get(idx,{}))
+                    if parts[21]:
+                        detail = " ".join(applied[-1][1]["residual"])
+                        wording += " (с уточнением «"+detail+"»)"
                     if idx:
                         self.evidence[idx] = wording
                     else:
@@ -962,18 +987,23 @@ class Draft:
     neural: bool = False
     selected: bool = False
     residual: tuple = ()
+    attached: tuple = ()
+    quantity: dialog_quantity.Quantity | None = None
     parts: list = field(default_factory=list)
 
     group: str = ""
     field_indices: list = field(default_factory=list)
     field_descriptions: list = field(default_factory=list)
 
-    def descriptions(self):
+    def descriptions(self,wire=False):
+        if self.quantity and self.quantity.numeral:
+            q=self.quantity
+            return [("count="+q.numeral,"unit="+q.surface) if wire else (q.numeral,q.surface)]
         if any(self.field_descriptions):
             return self.field_descriptions
         if not self.parts:
-            return [self.residual]*len(self.lines)
-        return [rest for part in self.parts for rest in part.descriptions()]
+            return [(self.attached if wire and self.attached else self.residual)]*len(self.lines)
+        return [rest for part in self.parts for rest in part.descriptions(wire)]
 
     def error(self, message):
         # Keep the last valid draft for editing but never commit it by accident.
@@ -1014,6 +1044,12 @@ class Draft:
         elif self.guard:
             backend.validate(bound)
             core = self.text
+            if self.quantity:
+                if (self.quantity!=dialog_quantity.quantity(self.guard.morph,self.text)
+                        or lines!=[self.quantity.line]):
+                    raise IncompleteCard("Проверьте число и предмет.")
+                if self.quantity.numeral:
+                    core=self.quantity.core
             if any(self.field_descriptions):
                 if len(lines)!=len(self.field_descriptions) or self.residual:
                     raise IncompleteCard("Уточните, к чему относится описание.")
@@ -1022,15 +1058,19 @@ class Draft:
                     if rest:
                         backend.validate([line[:2]+"~"+",".join(rest)+" "+line[2:]])
             if self.residual:
-                core,rest = dialog_modifiers.separate(self.text,self.guard.morph)
+                removed=[]
+                core,rest = dialog_modifiers.separate(self.text,self.guard.morph,removed)
                 if (rest!=self.residual or len(lines)!=1 or not re.fullmatch(
-                        r"[+?] (?:[@%^]\S+ |где |когда |куда |откуда |на-ком |на-чём )*!?[prh] .+",lines[0]) or
+                        r"[+?] (?:[@%^]\S+ |где |когда |во-сколько |куда |откуда |на-ком |на-чём )*!?[prh] .+",lines[0]) or
                         len((lines[0]+",".join(rest)).encode())>2040):
                     raise IncompleteCard("Не удалось сохранить описание.")
                 if "не" in core.casefold().split() and (
                         len(rest)!=1 or rest[0].casefold() not in ("ещё","еще") or
                         not re.search(r" ![pr] ",lines[0])):
                     raise IncompleteCard("Потеряно отрицание при уточнении.")
+                self.attached=dialog_modifiers.attach(self.text,lines[0],rest,removed,self.guard.morph)
+                if len(",".join(self.attached).encode())>=288:
+                    raise IncompleteCard("Слишком длинное описание.")
             self.guard.check(core,lines,edited=edited,replacements=replacements)
         if not edited:
             missing = set(PRONOUN.findall(self.text.lower())) - set(PRONOUN.findall(" ".join([*lines,*self.residual]).lower()))
@@ -1125,7 +1165,7 @@ class Draft:
         for cmd,card in zip(self.lines,cards):
             words = cmd.lower().split()
             i = 1
-            while i<len(words) and (words[i].startswith(("@","%","^","r:")) or words[i] in ("u","где","когда","куда","откуда","на-ком","на-чём")):
+            while i<len(words) and (words[i].startswith(("@","%","^","r:")) or words[i] in ("u","где","когда","сколько","во-сколько","куда","откуда","на-ком","на-чём")):
                 i += 1
             if i>=len(words) or words[i].lstrip("!") not in ("p","h","m","r"):
                 return False
@@ -1197,7 +1237,7 @@ def tag_fields(line, encoder):
     """Manual edits keep explicit labels, otherwise infer noun gender."""
     words = line.split()
     i = 1
-    while i<len(words) and (words[i].startswith(("@","%","^","R:")) or words[i] in ("U","где","когда","куда","откуда","на-ком","на-чём")):
+    while i<len(words) and (words[i].startswith(("@","%","^","R:")) or words[i] in ("U","где","когда","сколько","во-сколько","куда","откуда","на-ком","на-чём")):
         i += 1
     if i+2<len(words) and words[i].lstrip("!") in ("p","h","m","r","s"):
         words[i+1] = encoder.noun(words[i+1])
@@ -1310,7 +1350,7 @@ class Session:
             self.backend.send("/begin")
         messages = []
         d.applied = []
-        for cmd,rest in zip(commands,d.descriptions(),strict=True):
+        for cmd,rest in zip(commands,d.descriptions(wire=True),strict=True):
             names_only = (cmd.startswith("? m кто ") and
                           bool(dialog_assembly.naming(self.backend.keys.morph,d.text)))
             out, records = self.backend.send(cmd,rest,names_only=names_only)
@@ -1374,6 +1414,8 @@ class Session:
                         and not any(x.lower() not in ("я","ты","мы","вы") for x in PRONOUN.findall(d.text))
                         and " _" not in d.lines[0]):
                     self.backend.utterances[i] = d.text
+                    if self.backend.records[i].get("residual"):
+                        self.backend.evidence[i] = d.text.rstrip(".!")
                 self.backend.calendar[i] = dialog_open.date_words(d.text,self.backend.keys.morph)
         if d.edited:
             try:
@@ -1719,8 +1761,9 @@ class Session:
                 return
         try:
             nominal = dialog_assembly.nominal(self.encoder,line) or dialog_nominals.parse(self.encoder,line)
-            self.draft = (Draft(line,self.previous,[nominal]) if nominal
-                          else self.encoder.draft(line,self.previous))
+            job = dialog_assembly.occupation(self.encoder,line) if not nominal else None
+            self.draft = (Draft(line,self.previous,[nominal]) if nominal else
+                          Draft(line,self.previous,job) if job else self.encoder.draft(line,self.previous))
             if self.guard is None:
                 self.guard = CardGuard(self.encoder.morph)
             self.draft.guard = self.guard

@@ -8,7 +8,7 @@ HELP = ("Введите фразу или вопрос. Для подтверж�
         "/reset очищает память разговора. /quit завершает диалог.")
 NAME = "nerve"
 SKILLS = ("Я запоминаю факты в этом разговоре, сравниваю предметы и проверяю условия. "
-          "Могу ответить «да», «нет», «неизвестно» и на вопросы «кто», «что», «где», «куда», «откуда», «когда», «кого», «на ком», «на чём», «на что», «кому», «с кем», «чем».")
+          "Могу ответить «да», «нет», «неизвестно» и на вопросы «кто», «что», «где», «куда», «откуда», «когда», «во сколько», «сколько», «кого», «на ком», «на чём», «на что», «кому», «с кем», «чем».")
 
 
 def direct_reply(text, morph):
@@ -37,6 +37,9 @@ def direct_reply(text, morph):
         if naming(morph,text):
             return None
     # Unsupported question types and requests are not assertions.
+    # Let the guarded parser check counts, including any dates.
+    if words[0]=="сколько" and text.endswith("?"):
+        return None
     if words[0] in {"как","что","зачем","почему","отчего","сколько"}:
         return UNSUPPORTED
     first = morph.parse(words[0])[0]
