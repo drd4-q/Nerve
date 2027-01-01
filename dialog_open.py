@@ -49,6 +49,9 @@ def parse_object(encoder, body):
 def parse(encoder, text):
     body = text.rstrip("?!, ").lower().strip()
     asked = re.sub(r"^а\s+","",body)
+    if asked.startswith("что ") and text.endswith("?"):
+        if order:=encoder.comparison(asked.split(),True):
+            return order.lines
     if asked.startswith("во сколько ") and text.endswith("?"):
         timed=parse(encoder,"когда "+asked[len("во сколько "):]+"?")
         if not timed or len(timed)!=1 or not timed[0].startswith("? когда "):
@@ -157,6 +160,9 @@ def place(raw, morph, source="", modifiers=()):
         return noun
     prep,_,role = prep.partition("/")
     case = {"acc":"accs","gent":"gent","datv":"datv"}.get(role,CASES.get(prep))
+    if case and "/" in noun:
+        from dialog_items import inflect
+        return prep+" "+inflect(morph,noun.replace("/"," "),case)
     if case and source:
         # Reuse the attested case and number. Both "столу" and "столе"
         # have locative readings, but they are not interchangeable.
@@ -240,7 +246,7 @@ def qualify(answer,target,raw,card):
     """Project just the modifiers of the returned slot, in source order."""
     if target in ("кто","у-кого","что/nom"):
         role="subject"
-    elif target in ("что","что/acc","кого"):
+    elif target in ("что","что/acc","кого","кто/value","что/value"):
         role="value"
     elif target in ("где","на-ком","на-чём"):
         role="place"
@@ -299,7 +305,7 @@ def render(line,morph,calendar,utterances=None,used=None,*,names_only=False,reco
             if forms and (changed:=forms[0].inflect({case})):
                 word = changed.word
                 answers.append(prep+" "+(word.capitalize() if noun.istitle() or "Geox" in forms[0].tag else word))
-        elif target in ("что","что/acc","кого","что/nom"):
+        elif target in ("что","что/acc","кого","что/nom","что/value"):
             noun,_,tag = value.partition(":")
             noun,link,dependent = noun.partition("/от/")
             if noun in SPEAKER:
@@ -312,7 +318,7 @@ def render(line,morph,calendar,utterances=None,used=None,*,names_only=False,reco
             form = max(forms,key=lambda p:(noun.istitle() and "Name" in p.tag,p.score),default=None)
             if target=="кого" and (not form or form.tag.animacy!="anim"):
                 continue
-            if target=="что/nom" and form and form.tag.animacy=="anim":
+            if target in ("что/nom","что/value") and form and form.tag.animacy=="anim":
                 form = next((p for p in forms if p.tag.animacy=="inan" and not noun.istitle()),None)
                 if not form:
                     continue
@@ -321,7 +327,7 @@ def render(line,morph,calendar,utterances=None,used=None,*,names_only=False,reco
             if "/" in noun:
                 from dialog_items import inflect
                 word=inflect(morph,noun.replace("/"," "),case)
-            answers.append((word.capitalize() if noun.istitle() else word)+(" от "+dependent if link else ""))
+            answers.append((word.capitalize() if noun.istitle() else word)+(" от "+dependent.replace("/"," ") if link else ""))
         elif target=="asof":
             day = timing.from_token("@"+value).day
             delta = (timing.date.fromisoformat(day)-timing.TODAY).days

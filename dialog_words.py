@@ -3,7 +3,7 @@ import re
 
 import dialog_open
 from dialog_guard import fields
-from morph_actions import comparative, INVERSE
+from morph_actions import comparative, inverse_key
 
 
 def sentence(s):
@@ -18,7 +18,7 @@ class Words:
     def noun(self, word, case="nomn"):
         if "/от/" in word:
             head,tail=word.split("/от/",1)
-            return self.noun(head,case)+" от "+tail
+            return self.noun(head,case)+" от "+tail.replace("/"," ")
         if "/" in word and all(part.isalpha() for part in word.split("/")):
             from dialog_items import inflect
             return inflect(self.morph,word.replace("/"," "),case)
@@ -67,7 +67,7 @@ class Words:
         else:
             verb,_,prep = op.removeprefix("grnd/").partition("/")
             if comparative(self.morph,verb):
-                body = s+" "+no+op.replace("/"," ")+", чем "+v
+                body = s+" "+no+op.replace("/"," ")+", чем "+self.noun(v)
             elif prep in ("с","к","из"):
                 body = s+" "+no+verb+" "+prep+" "+self.noun(v,{"с":"ablt","к":"datv","из":"gent"}[prep])
             else:
@@ -159,9 +159,8 @@ class Words:
         forms.update({k:v for k,v in zip(canonical.split(),original.split()) if k!=v})
         def atom(i):
             k,neg,s,op,v = parts[i:i+5]
-            if k=="3" and op in INVERSE.values() and op in forms:
-                if self.keys.action(forms[op],"r") in INVERSE:
-                    s,v = v,s
+            if k=="3" and op in forms and inverse_key(self.keys.action(forms[op],"r"))==op:
+                s,v = v,s
             if k=="0":
                 v = forms.get(v,v)
             return " ".join(x for x in (("!" if int(neg) else "")+"pmhrsbx"[int(k)],s,forms.get(op,op),v) if x)

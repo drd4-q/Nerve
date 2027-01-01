@@ -31,7 +31,8 @@ def direct_reply(text, morph):
         finite = any(p.tag.POS=="VERB" and "indc" in p.tag
                      for p in (morph.parse(w)[0] for w in rest))
         held = len(rest)==3 and rest[0]=="у" and rest[2]=="есть"
-        return None if finite or held else UNSUPPORTED
+        comparison = any(p.tag.POS=="COMP" for w in rest for p in morph.parse(w))
+        return None if finite or held or comparison else UNSUPPORTED
     if words[:2]==["как","зовут"] and text.endswith("?"):
         from dialog_assembly import naming
         if naming(morph,text):

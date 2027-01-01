@@ -200,7 +200,8 @@ static bool parse_turn(Turn *t,char **w,int n) {
     if(!field(t,VALUE,w[i]))return false;
     keep_number(t);
     /* The object is asked for. Only events and possession have one. */
-    if(t->ask && (!strcmp(a->value,"что") || !strcmp(a->value,"кого"))) {
+    if(t->ask && (!strcmp(a->value,"что") || !strcmp(a->value,"кого") ||
+                  (a->kind==RELATION && !strncmp(a->action,"cmp/",4) && !strcmp(a->value,"кто")))) {
         if(t->target || (a->kind!=RELATION && a->kind!=HAS))return false;
         t->target=WHAT;
     }
@@ -490,6 +491,11 @@ static void open_answer(Dialog *d,const Turn *t) {
             goal->kind==HAS?"у-кого":"кто";
         if(t->target==WHAT)key=goal->kind==HAS?"что":
             !strcmp(goal->value,"кого")?"кого":"что/acc";
+        /* An inverse comparison moves a nominative question to the right. */
+        if(t->target==WHAT && !strncmp(goal->action,"cmp/",4)) {
+            if(!strcmp(goal->value,"кто"))key="кто/value";
+            if(!strcmp(goal->value,"что"))key="что/value";
+        }
         fprintf(d->out,"\037answers\t%s\t",key);
     }
     for(unsigned i=0;i<count;i++) {

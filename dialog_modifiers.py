@@ -127,6 +127,9 @@ def separate(text,morph,removed=None):
             j += 1
         if j<len(words) and any(modifier(a,n) for a in forms[i] for n in forms[j]):
             remove.add(i)
+    from dialog_items import location
+    if site:=location(morph,text):
+        remove=set(site[1])
     if not remove:
         return text,()
     # Only blanks may separate a modifier from its head.

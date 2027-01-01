@@ -1,8 +1,8 @@
 """Closed nominal constructions. No access to records, answers or neural scores."""
 import re
 
-from morph_actions import item_noun
 from dialog_time import IncompleteCard
+from dialog_items import parse as parse_item
 
 WORD = r"[а-яё]+"
 DASH = r"(?:\s*[—–]\s*|\s+-\s+)"
@@ -21,39 +21,57 @@ def singular(morph,word):
 
 
 def possession(parser,body,ask):
-    # The genitive complement belongs to the object key, never to the place.
-    front=re.fullmatch(rf"у ({WORD}) (?:(есть|нет) )?({WORD})(?: от ({WORD}))?",body)
-    back=re.fullmatch(rf"({WORD})(?: от ({WORD}))? у ({WORD})(?: (есть|нет))?",body)
-    if front:
-        owner,verb,head,dependent=front.groups()
-    elif back:
-        head,dependent,owner,verb=back.groups()
-    else:
+    """Keep both noun groups intact. Only accept a unique owner/item split."""
+    words=body.split()
+    if words.count("у")!=1 or len(words)<3:
         return None
-    if owner=="кого":
-        if not ask:
-            raise IncompleteCard("Укажите владельца.")
-        subject="кто"
-    else:
-        if not dependent and verb:
-            return None  # ordinary possession, including coordinated objects
-        people=parser.noun_list([owner],"gent")
-        if not people or not any(p.is_known and p.tag.case=="gent" and
-                                 (p.tag.animacy=="anim" or p.tag.POS=="NPRO")
-                                 for p in parser.morph.parse(owner)):
-            return None
-        subject=people[0]
-    negative=verb=="нет"
-    items=parser.noun_list([head],"gent" if negative else "nomn",held=True)
-    if not items:
-        return None
-    value=items[0]
-    if dependent:
-        if not item_noun(parser.morph.parse(dependent),"gent"):
-            raise IncompleteCard("Уточните предмет после «от».")
-        noun,sep,gender=value.partition(":")
-        value=noun+"/от/"+dependent+sep+gender
-    return " ".join(["?" if ask else "+","!h" if negative else "h",subject,value])
+    m=parser.morph
+    def split():
+        i=words.index("у")
+        if i:
+            end=len(words)-int(words[-1] in ("есть","нет"))
+            yield words[i+1:end],words[:i],words[end] if end<len(words) else ""
+        else:
+            for j in range(2,len(words)):
+                verb=words[j] if words[j] in ("есть","нет") else ""
+                yield words[1:j],words[j+bool(verb):],verb
+
+    choices=set()
+    for owner,phrase,verb in split():
+        if not owner or not phrase:
+            continue
+        if owner==["кого"]:
+            if not ask:
+                raise IncompleteCard("Укажите владельца.")
+            subject="кто"
+        elif len(owner)==1:
+            if len(phrase)==1 and verb:
+                continue  # ordinary possession, including coordinated objects
+            people=parser.noun_list(owner,"gent")
+            if not people or not any(p.is_known and p.tag.case=="gent" and
+                    (p.tag.animacy=="anim" or p.tag.POS=="NPRO") for p in m.parse(owner[0])):
+                continue
+            subject=people[0]
+        else:
+            person=parse_item(m," ".join(owner),"gent",animate=True)
+            if not person or person.tail or person.head.tag.number!="sing":
+                continue
+            subject=person.token()
+        case="gent" if verb=="нет" else "nomn"
+        if len(phrase)==1:
+            items=parser.noun_list(phrase,case,held=True)
+            if not items:
+                continue
+            value=items[0]
+        else:
+            item=parse_item(m," ".join(phrase),case)
+            if not item or (item.tail and item.tail[0] not in ("от","из","для")):
+                continue
+            value=item.token()
+        choices.add(" ".join(["?" if ask else "+","!h" if verb=="нет" else "h",subject,value]))
+    if len(choices)>1:
+        raise IncompleteCard("Уточните владельца и предмет.")
+    return next(iter(choices),None)
 
 
 def named(morph,text):

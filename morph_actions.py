@@ -23,7 +23,37 @@ def item_noun(parses, case):
 
 # Lexical inverses share one ordered scale. Never infer an inverse
 # merely from a different adjective or from a negated comparison.
-INVERSE = {"cmp/дорогой": "cmp/дешёвый"}
+# Map the reverse direction to the canonical one. Keys are the normal
+# forms of COMP readings (pymorphy3 uses "высоко" for "выше").
+INVERSE = {
+    "дорогой": "дешёвый",
+    "лёгкий": "тяжёлый",
+    "низкий": "высоко",
+    "короткий": "длинный",
+    "младший": "старший",
+    "молодой": "старший",
+    "маленький": "большой",
+    "узкий": "широкий",
+    "тонкий": "толстый",
+    "мелкий": "глубокий",
+    "слабый": "сильный",
+    "медленный": "быстрый",
+    "поздний": "ранний",
+    "близкий": "далёкий",
+    "тихий": "громкий",
+    "тёмный": "светлый",
+    "холодный": "тёплый",
+    "редкий": "частый",
+}
+
+
+def inverse_key(key):
+    """Reverse a strict order without changing the compared event or its object."""
+    if key.startswith("cmp/"):
+        scale,sep,scope=key[4:].partition("/")
+        if scale in INVERSE:
+            return "cmp/"+INVERSE[scale]+sep+scope
+    return None
 
 
 class PredicateKeys:
@@ -143,9 +173,9 @@ class PredicateKeys:
                                  any(p.tag.tense=="futr" and p.tag.aspect=="perf"
                                      for p in self.morph.parse(token)))
                     key = ("upon/" if completed else "when/")+key[4:]
-                if kind=="r" and key in INVERSE and i+3<len(parts):
+                if kind=="r" and i+3<len(parts) and (reverse:=inverse_key(key)):
                     parts[i+1],parts[i+3] = parts[i+3],parts[i+1]
-                    key = INVERSE[key]
+                    key = reverse
                 parts[i+2] = key
             i += 4 if kind=="r" else 3
             if i>=len(parts) or parts[i] not in ("&",">"):

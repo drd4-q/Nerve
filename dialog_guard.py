@@ -221,6 +221,24 @@ class CardGuard:
                 if not (a.kind=="r" and repeated):
                     problems.append(f"Совпали субъект и значение «{a.subject}» и «{a.value}».")
             covered.update(subject+action+value)
+            # A word like «старого» has a noun homonym. Accept the
+            # adjective only if the entire governed group yields this key.
+            groups=[]
+            if a.kind=="h":
+                groups.append((a.subject,True))
+            if a.kind in ("h","r"):
+                groups.append((a.value,False))
+            for name,animate in groups:
+                if "/" not in name:
+                    continue
+                from dialog_items import parse
+                size=len(name.split("/"))
+                for j in range(len(tokens)-size+1):
+                    if animate and (not j or tokens[j-1]!="у"):
+                        continue
+                    group=parse(self.morph," ".join(tokens[j:j+size]),"gent",animate=animate)
+                    if group and group.token().split(":")[0]==name:
+                        argument_positions.update(range(j,j+size))
             # Object case can disambiguate an oblique name or a noun whose
             # most likely isolated reading is an abbreviation or a verb.
             if a.subject.istitle() and a.kind in ("p","r","s"):

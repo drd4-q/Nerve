@@ -11,6 +11,7 @@ from pathlib import Path
 import dialog_time as timing
 import dialog_open
 import dialog_nominals
+import dialog_items
 import dialog_assembly
 import dialog_quantity
 import dialog_document
@@ -197,6 +198,35 @@ class Encoder:
         lines = [f"{sign} {kind} {s} {o}" for s in owner for o in objects]
         return Reading(lines, owner=owner)
 
+    def qualified_order(self,words,question):
+        """Keep adjectives on graph nodes so two different items cannot
+        become the intermediate node of a transitive proof."""
+        def endpoint(group,case):
+            if len(group)==1:
+                names=self.noun_list(group,case)
+                return names[0] if names else None
+            item=dialog_items.parse(self.morph," ".join(group),case)
+            return item.token() if item else None
+
+        candidates=set()
+        for i in range(1,len(words)-1):
+            if not comparative(self.morph,words[i]):
+                continue
+            neg=words[i-1]=="не"
+            than=words[i+1]=="чем"
+            left,right=words[:i-int(neg)],words[i+1+int(than):]
+            if not left or not right or len(left)==len(right)==1:
+                continue
+            a=endpoint(left,"nomn")
+            b=endpoint(right,"nomn" if than else "gent")
+            if a and b:
+                sign="?" if question else "+"
+                kind="!r" if neg else "r"
+                candidates.add(f"{sign} {kind} {a} {words[i]} {b}")
+        if len(candidates)>1:
+            raise IncompleteCard("Уточните, какие предметы сравниваются.")
+        return next(iter(candidates),None)
+
     def comparison(self, words, question, prior=None):
         """Binary order, optionally qualified by the action being ordered."""
         words = [w for w in words if w!="ли"]
@@ -273,7 +303,8 @@ class Encoder:
             if prep=="у" and not any(p.tag.POS=="VERB" and "indc" in p.tag and
                     p.normal_form!="быть" and w not in ("есть","нет")
                     for w in words for p in self.morph.parse(w)):
-                continue
+                if not dialog_items.spatial_genitive(self.morph,words[i+1]):
+                    continue
             if prep not in PLACE_CASES:
                 continue
             forms = [p for p in self.morph.parse(words[i+1]) if p.is_known and
@@ -602,7 +633,15 @@ class Encoder:
         count=dialog_quantity.quantity(self.morph,text)
         if count:
             return Draft(text,previous,[count.line],quantity=count)
+        # Resolve qualified comparison endpoints before separating modifiers.
+        if re.fullmatch(r"[а-яёА-ЯЁ ]+[.?!]?",text):
+            words=text.rstrip(".?!").lower().split()
+            if len(words)>=4 and (order:=self.qualified_order(words,text.endswith("?"))):
+                return Draft(text,previous,[order])
         core,residual = dialog_modifiers.separate(text,self.morph)
+        site=dialog_items.location(self.morph,text)
+        if site and len(site[1])==len(residual):
+            return Draft(text,previous,[site[0]],residual=residual)
         if residual:
             draft = self.draft(core,previous)
             if (len(draft.lines)!=1 or draft.joint or draft.residual or draft.quantity or not re.fullmatch(

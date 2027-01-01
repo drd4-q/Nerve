@@ -2,7 +2,7 @@
 import re
 from graph import AT
 from travel import alternatives
-from dialog_items import parse, inflect
+from dialog_items import parse, inflect, located_item
 
 DAMAGE={"сломаться":"сломать","поломаться":"поломать",
         "порваться":"порвать","разбиться":"разбить"}
@@ -99,23 +99,6 @@ def state_phrase(line,morph,*,stopped=False):
                     return None
                 prefix=f"У меня есть {name}, а " if held else ""
                 return prefix+event+name+" "+state+"."
-    return None
-
-
-def located_item(words,morph):
-    """Use identical keys for statements and questions with a stative verb."""
-    if item:=parse(morph," ".join(words)):
-        return item,"есть"
-    if len(words)<3:
-        return None
-    for i,w in enumerate(words):
-        if not any(v.tag.tense=="pres" and v.normal_form in {"стоять","лежать","висеть","находиться","храниться"}
-                   for v in morph.parse(w)):
-            continue
-        if item:=parse(morph," ".join(words[:i]+words[i+1:])):
-            if any(v.tag.tense=="pres" and v.tag.person=="3per" and
-                   v.tag.number==item.head.tag.number for v in morph.parse(w)):
-                return item,w
     return None
 
 
