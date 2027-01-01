@@ -11,20 +11,28 @@ SKILLS = ("Я запоминаю факты в этом разговоре, ср
           "Могу ответить «да», «нет», «неизвестно» и на вопросы «кто», «что», «где», «куда», «откуда», «когда», «во сколько», «сколько», «кого», «на ком», «на чём», «на что», «кому», «с кем», «чем».")
 
 
-def direct_reply(text, morph):
+def direct_reply(text, morph, *, self_description=True):
     """Keep self-description and unsupported intents out of fact memory."""
     words = re.findall(r"[^\W\d_]+",text.casefold())
     phrase = " ".join(words)
     if not words:
         return UNSUPPORTED
-    if re.fullmatch(r"(?:а )?(?:(?:как (?:тебя|вас)|(?:тебя|вас) как) (?:зовут|звать)|"
+    if self_description and re.fullmatch(r"(?:а )?(?:(?:как (?:тебя|вас)|(?:тебя|вас) как) (?:зовут|звать)|"
                     r"как (?:зовут|звать) (?:тебя|вас)|"
                     r"(?:какое |назови )?(?:у тебя |у вас |твоё |твое |ваше )имя|"
                     r"как (?:твоё|твое|ваше) имя|представься|кто ты)",phrase):
         return f"Меня зовут {NAME}."
-    if re.fullmatch(r"(?:а )?что (?:ты |вы )?(?:можешь|умеешь|можете|умеете)"
+    if self_description and re.fullmatch(r"(?:а )?что (?:ты |вы )?(?:можешь|умеешь|можете|умеете)"
                     r"(?: делать)?|(?:твои|ваши) возможности",phrase):
         return SKILLS
+    # Specific questions about the project belong to normal dialogue.
+    if not self_description:
+        if re.fullmatch(r"кто (?:тебя (?:создал|сделал|придумал)|твой (?:автор|создатель))",phrase):
+            return "Автор идеи и проекта — drd4-q. Разработано с помощью Codex и Claude."
+        if re.fullmatch(r"(?:(?:ты )?(?:(?:с?можешь) написать|умеешь писать)|напиши) код",phrase):
+            return "Нет, писать код я не умею."
+        if phrase in ("помоги","помощь","мне нужна помощь"):
+            return HELP
     # "Что я сломал?" is a question about facts. "Что мне делать?" is not.
     if words[0]=="что" or words[:2]==["а","что"]:
         rest = words[words.index("что")+1:]

@@ -53,6 +53,8 @@ class Backend(dialog.Backend):
         return out
 
 class Facts(dialog.Session):
+    self_description=False  # this session uses the learned intent head
+
     def owned_state(self,line):
         """Decompose only a possessive with an agreeing predicative adjective."""
         if not re.fullmatch(r"у меня [а-яё]+ [а-яё]+[.!]?",line.casefold()):
@@ -158,6 +160,7 @@ class Session:
     def __init__(self,backend,store):
         backend.full=True
         self.facts=Facts(backend,auto=True)
+        self.smalltalk=smalltalk.Responder(dialog.DATA/'pointer'/'intent'/'head.pt')
         self.brain=Advice(store)
         self.choice=None
         self.last_file=None
@@ -352,6 +355,9 @@ class Session:
     def handle(self,line):
         line=line.strip()
         cmd=line.split(maxsplit=1)[0] if line else ""
+        chat=self.smalltalk.reply(line,self.facts)
+        if chat:
+            return chat
         b=self.brain
         if line=="/quit":
             return False
@@ -503,15 +509,13 @@ class Console:
             if b.review:
                 return (self.why+"\n" if self.why else "")+b.repeat()
             return self.why or "Пока нет объяснения."
-        # Small talk leaves pending questions, memory and /why untouched.
-        chat=smalltalk.reply(line)
-        if chat:
-            return chat
         previous=b.pending
         out=self.session.handle(line)
         return self.display(line,out,previous)
 
     def display(self,line,out,previous):
+        if isinstance(out,smalltalk.Reply):
+            return out
         b=self.session.brain
         if line in ("/reset","/cancel"):
             self.why=""

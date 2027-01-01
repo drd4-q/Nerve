@@ -77,6 +77,7 @@ class Encoder:
             from safeguards import extract, morph
             from morph7000 import decode
             torch.set_num_threads(2)
+            self.checkpoint = Path(checkpoint).resolve()
             ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
             if ck.get("fields_version"):
                 from extended import DialogTiny, VERSION, extract
@@ -1286,6 +1287,8 @@ def tag_fields(line, encoder):
 
 
 class Session:
+    self_description=True
+
     def __init__(self, backend, auto=False):
         self.backend = backend
         self.auto = auto  # answer questions without asking "Подтвердить?"
@@ -1788,7 +1791,7 @@ class Session:
                 out += "Нет подтверждённого события с ответом на вопрос «"+line.rstrip(" ?")+"?».\n"
             print(out+self.backend.citations(self.backend.proof),end="")
             return
-        reply = direct_reply(line,self.backend.keys.morph)
+        reply = direct_reply(line,self.backend.keys.morph,self_description=self.self_description)
         if reply:
             print(reply)
             return

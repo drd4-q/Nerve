@@ -1,67 +1,43 @@
-"""Fixed replies to small talk. Whole phrases only; no memory or dialogue state.
+"""Small talk lives outside fact memory and never answers a pending prompt."""
+from pathlib import Path
+import sys
+from intent_head import Intent,eligible
 
-«да» and «нет» must never appear here: they answer pending questions.
-"""
-import re
-
-SKILLS=("Могу запомнить факты и ответить по ним, подсказать, как что-то сделать, "
-        "и прочитать текст через /load. Например: «У меня сломался велосипед». "
-        "Все команды — /help.")
-
-REPLIES=(
-    ("Привет!",
-     "привет|приветик|приветствую|здравствуй|здравствуйте|здарова|здорово|салют|хай|хелло|"
-     "доброе утро|добрый день|добрый вечер|доброго времени суток"),
-    ("Всё работает, спасибо. Чем помочь?",
-     "как дела|как ты|как поживаешь|как жизнь|как сам|как настроение|как твои дела|у тебя как дела"),
-    ("Жду вопрос, факт или задачу.",
-     "что делаешь|чем занят|чем занимаешься|ты тут|ты здесь"),
-    ("Я nerve — небольшая модель: граф фактов и понятий вместо большой LLM.",
-     "кто ты|ты кто|кто ты такой|что ты такое|как тебя зовут|как твое имя|представься"),
-    (SKILLS,
-     "что ты умеешь|что умеешь|что ты можешь|что можешь|чем можешь помочь|чем ты можешь помочь|"
-     "помоги|помощь|мне нужна помощь|что ты знаешь|расскажи о себе"),
-    ("Автор идеи и проекта: drd4-q. Разработано с помощью Codex и Claude.",
-     "кто тебя создал|кто тебя сделал|кто тебя придумал|кто твой автор|кто твой создатель"),
-    ("Нет, писать код я не умею.",
-     "ты можешь написать код|ты сможешь написать код|можешь написать код|сможешь написать код|"
-     "ты умеешь писать код|умеешь писать код|напиши код"),
-    ("Пожалуйста!",
-     "спасибо|спасибо большое|большое спасибо|благодарю|спс"),
-    ("Рад помочь.",
-     "молодец|отлично|супер|круто"),
-    ("Хорошо.",
-     "понятно|понял|поняла|ясно|ок|окей|ладно|хорошо"),
-    ("До встречи! Чтобы выйти, введите /quit.",
-     "пока|до свидания|до встречи|прощай|спокойной ночи|доброй ночи"),
-    ("С Новым годом!",
-     "с новым годом|с наступающим|с наступающим новым годом"),
-)
-
-PHRASES={phrase:answer for answer,group in REPLIES for phrase in group.split("|")}
-LONGEST=max(len(phrase.split()) for phrase in PHRASES)
-FILLERS={"а","и","ну","же","еще"}
+RESPONSES={
+    "greeting": "Привет!",
+    "wellbeing": "Всё работает, спасибо. Чем помочь?",
+    "identity": "Я nerve. Запоминаю факты и отвечаю на вопросы по ним.",
+    "skills": ("Могу запоминать факты, отвечать по тексту и помогать с бытовыми задачами. "
+               "Для чтения файла есть /load. Все команды — /help."),
+    "thanks": "Пожалуйста!",
+    "farewell": "До встречи! Чтобы выйти, введите /quit.",
+}
 
 
-def reply(line):
-    """Answer only if the whole line consists of known phrases, else None."""
-    line=line.strip()
-    if not line or line[0] in "/+?!=":
-        return None
-    text=line.casefold().replace("ё","е")
-    if re.search(r"[^а-я ,.!?()\-—]",text):
-        return None
-    # Filler words do not change the meaning of a fixed phrase.
-    words=[w for w in re.findall(r"[а-я]+",text) if w not in FILLERS]
-    answers=[]
-    start=0
-    while start<len(words):
-        for size in range(min(LONGEST,len(words)-start),0,-1):
-            answer=PHRASES.get(" ".join(words[start:start+size]))
-            if answer:
-                answers.append(answer)
-                start+=size
-                break
-        else:
+class Reply(str):
+    """The console must keep the previous explanation for /why."""
+
+
+class Responder:
+    def __init__(self,path):
+        self.path=Path(path)
+        self.model=None
+        self.disabled=False
+
+    def reply(self,line,facts):
+        if self.disabled or not eligible(line) or line.casefold().rstrip(" .!?") in ("да","нет"):
             return None
-    return " ".join(dict.fromkeys(answers)) or None
+        if self.model is None:
+            try:
+                import dialog_encoder as dialog
+                if facts.encoder is None:
+                    facts.encoder=dialog.Encoder()
+                self.model=Intent(facts.encoder,self.path)
+            except (ImportError,OSError,RuntimeError,ValueError,KeyError) as exc:
+                self.disabled=True
+                print(f"Определение намерений недоступно ({exc}). Продолжаю обычный разбор.",file=sys.stderr)
+                return None
+        label=self.model.predict([line])[0]
+        if label!="other":
+            return Reply(RESPONSES[label])
+        return None
